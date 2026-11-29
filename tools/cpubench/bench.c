@@ -296,10 +296,19 @@ static void gen_insn(void)
 		b(o);
 		modrm(rn(8), a16, rn(3) == 0);
 		imm(o == 0x81 ? vsz : 1);
-	} else if (k < 38) {                /* INC/DEC/PUSH/POP reg */
-		int o = 0x40 + rn(32);
-		if (o >= 0x50 && rn(2)) o &= ~8;        /* more pushes than pops */
-		b(o);
+	} else if (k < 38) {                /* INC/DEC/PUSH/POP reg; ENTER, LEAVE */
+		if (rn(8) == 0) {
+			if (rn(2)) {
+				b(0xC8);
+				d16(rn(4) ? rn(64) : rnd());
+				b(rn(4) ? 0 : rn(3));           /* (mostly level 0, as compilers emit) */
+			} else
+				b(0xC9);
+		} else {
+			int o = 0x40 + rn(32);
+			if (o >= 0x50 && rn(2)) o &= ~8;        /* more pushes than pops */
+			b(o);
+		}
 	} else if (k < 46) {                /* MOV forms */
 		switch (rn(6)) {
 		case 0: b(0x88 + rn(4)); modrm(rn(8), a16, rn(3) == 0); break;

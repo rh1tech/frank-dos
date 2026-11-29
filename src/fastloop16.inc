@@ -259,7 +259,7 @@ static bool FX16_ATTR FX16_NAME(CPUI386 *cpu, int stepcount)
 /* b0 */	&&op16_mov_r8i, &&op16_mov_r8i, &&op16_mov_r8i, &&op16_mov_r8i, &&op16_mov_r8i, &&op16_mov_r8i, &&op16_mov_r8i, &&op16_mov_r8i,
 		&&op16_mov_r16i, &&op16_mov_r16i, &&op16_mov_r16i, &&op16_mov_r16i, &&op16_mov_r16i, &&op16_mov_r16i, &&op16_mov_r16i, &&op16_mov_r16i,
 /* c0 */	&&op16_shift, &&op16_shift, &&op16_ret, &&op16_ret, &&op16_lseg, &&op16_lseg, &&op16_mov_c6, &&op16_mov_c7,
-		F, &&op16_leave, &&op16_retf, &&op16_retf, F, F, F, F,
+		&&op16_enter, &&op16_leave, &&op16_retf, &&op16_retf, F, F, F, F,
 /* d0 */	&&op16_shift, &&op16_shift, &&op16_shift, &&op16_shift, F, F, F, &&op16_xlat, F8,
 /* e0 */	&&op16_loop, &&op16_loop, &&op16_loop, &&op16_loop, F, F, F, F,
 		&&op16_call, &&op16_jmp16, &&op16_jmpf, &&op16_jmp8, F, F, F, F,
@@ -302,6 +302,13 @@ loop:
 	if (unlikely(pc - wlo >= wlen)) {
 		uword ip = (pc - fb) & 0xffff;
 		uword lin = csb + ip;
+		/* (real mode in conventional memory: the page is plain, at
+		 * phys_mem + lin; no TLB lookup after every far CALL/RET) */
+		if ((lin ^ cpu->ifetch.laddr) >= 4096 && !(cpu->cr0 & 1) && lin < 0xa0000 &&
+		    lin < (uword)cpu->phys_mem_size) {
+			cpu->ifetch.laddr = lin & ~4095ul;
+			cpu->ifetch.xaddr = 0;
+		}
 		if ((lin & 0xfff) >= 4096 - 15 || ip >= 0x10000 - 15 ||
 		    ((lin ^ cpu->ifetch.laddr) >= 4096 && !fx_code_page(cpu, ip, lin))) {
 			/* (the page's last bytes, IP's wrap, a page it can't read:
@@ -583,6 +590,17 @@ op16_ret: {
 	F16_POP(ip);
 	REGi(4) = (REGi(4) & ~spm) | ((REGi(4) + n) & spm);
 	F16_GO(ip);
+}
+op16_enter: {           /* ENTER n,0: PUSH BP, BP = SP, SP -= n (a nesting level: cpu_exec1) */
+	u16 n = *(u16u *)p;
+	if (p[2])
+		goto fallback;
+	p += 3;
+	F16_PUSH(*R16P(5));
+	uword fr = REGi(4) & spm;
+	*R16P(5) = (u16)fr;
+	REGi(4) = (REGi(4) & ~spm) | ((fr - n) & spm);
+	F16_NEXT;
 }
 op16_leave: {           /* SP = BP, POP BP (as i386.c's: EBP's all, masked) */
 	u8 *m;
