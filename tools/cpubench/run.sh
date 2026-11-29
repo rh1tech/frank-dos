@@ -23,7 +23,7 @@ FZMODE=${FZMODE:-0}
 export FZMODE
 mkdir -p "$OUT/guest" "$OUT/ref"
 CFLAGS_CORE="${CFLAGS_CORE:--O2 -w}"
-CORE_FILES="i386.c i386.h fpu.c fpu.h fastloop.inc fastloop16.inc fastloop_m33.S i386ins.def simd.inc remote_mem.h codeprofile.h bbprofile.h cpu_port.h exec1.inc exec1_cold.h jit16.inc jit16.h"
+CORE_FILES="i386.c i386.h fpu.c fpu.h fastloop.inc fastloop16.inc fastblock16.inc fastloop_m33.S i386ins.def simd.inc remote_mem.h codeprofile.h bbprofile.h cpu_port.h exec1.inc exec1_cold.h jit16.inc jit16.h"
 
 # the reference core, from git; CPUBENCH_REF=worktree: src/ as it is, so a
 # build option (CUR_FLAGS) is checked against the same tree without it

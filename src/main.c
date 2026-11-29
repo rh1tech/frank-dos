@@ -1377,7 +1377,8 @@ static bool init_emulator(void) {
 #if EXEC1_OVERLAY
     /* the CPU in SRAM: the classic interpreter, the JIT or the fast loops (frankdos.ini jit=0/1/2) */
     cpui386_select_core(config_get_jit());
-    DBG_PRINT("CPU: %s\n", config_get_jit() == 2 ? "16-bit fast loop" : config_get_jit() ? "real-mode JIT" : "classic interpreter");
+    DBG_PRINT("CPU: %s\n", config_get_jit() == 3 ? "16-bit block engine" : config_get_jit() == 2 ? "16-bit fast loop" :
+              config_get_jit() ? "real-mode JIT" : "classic interpreter");
 #endif
     /* the disk images are INT 13h's (hle/int13.c), not an emulated controller's;
      * boot=sd (frankdos.ini): no hard disk image, the SD card is C: */
@@ -1540,8 +1541,8 @@ static void console_cmd(char *line) {
     else if (sscanf(line, "jit %d", &(int){0}) == 1) {   /* the jit setting, saved: at the next boot */
         /* into frankdos.ini, its jit= line only: config_save_all() would write
          * a config.ini of its own, without the disks INT 13h took over */
-        int on = atoi(line + 4);           /* 0 classic, 1 the JIT, 2 the 16-bit fast loop */
-        if (on < 0 || on > 2)
+        int on = atoi(line + 4);           /* 0 classic, 1 the JIT, 2 the fast loops, 3 the 16-bit block engine */
+        if (on < 0 || on > 3)
             on = 1;
         FIL *const fp = &util_fil;
         static char ini[1024] __attribute__((section(".psram_bss"))), out[1100] __attribute__((section(".psram_bss")));
@@ -1610,6 +1611,17 @@ static void console_cmd(char *line) {
     }
 #endif
     else if (!strcmp(line, "jit")) {             /* the real-mode JIT's counters */
+#if FB16_ENABLE
+        extern uint32_t fb_stat_blocks, fb_stat_flushes, fb_stat_interp, fb_stat_fallbacks, fb_stat_inval;
+        printf("blocks: built %lu flushes %lu (by writes %lu) interp %lu fallbacks %lu\n",
+               (unsigned long)fb_stat_blocks, (unsigned long)fb_stat_flushes, (unsigned long)fb_stat_inval,
+               (unsigned long)fb_stat_interp, (unsigned long)fb_stat_fallbacks);
+        extern uint32_t fb_stat_ret[4], fb_stat_ret_ip[4];
+        printf("blocks: returns lookup %lu at %05lx, interp end %lu at %05lx, interp stop %lu at %05lx, mode %lu; stop %d halt %d intr %d\n",
+               (unsigned long)fb_stat_ret[0], (unsigned long)fb_stat_ret_ip[0], (unsigned long)fb_stat_ret[1],
+               (unsigned long)fb_stat_ret_ip[1], (unsigned long)fb_stat_ret[2], (unsigned long)fb_stat_ret_ip[2],
+               (unsigned long)fb_stat_ret[3], pc->cpu->stop, pc->cpu->halt, pc->cpu->intr);
+#endif
 #if CPU_XLAT
         /* (DnCraptor's translator, src/fdos/xlat) */
         printf("xlat: entries %lu translations %lu rejects %lu invalidations %lu flushes %lu evictions %lu "

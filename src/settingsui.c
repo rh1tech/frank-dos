@@ -303,8 +303,8 @@ static void cycle_option(int direction) {
 
         case SETTING_JIT:
 #if EXEC1_OVERLAY
-            /* 0 classic, 1 the JIT, 2 the fast loops (FX16 builds) */
-            config_set_jit((config_get_jit() + direction + 3) % 3);
+            /* 0 classic, 1 the JIT, 2 the fast loops (FX16 builds), 3 the block engine (FB16) */
+            config_set_jit((config_get_jit() + direction + 4) % 4);
 #endif
             break;
 
@@ -486,9 +486,10 @@ static void draw_settings_menu(void) {
             case SETTING_JIT:
 #if EXEC1_OVERLAY
                 /* (the CPU's SRAM overlay, at the next boot: the classic
-                 * interpreter, the real-mode JIT, or the fast loops) */
-                snprintf(value, sizeof(value), "< %s >", config_get_jit() == 2 ? "Fast loop" :
-                         config_get_jit() ? "JIT" : "Classic");
+                 * interpreter, the real-mode JIT, the fast loops, or the
+                 * 16-bit block engine) */
+                snprintf(value, sizeof(value), "< %s >", config_get_jit() == 3 ? "Blocks 16" :
+                         config_get_jit() == 2 ? "Fast loop" : config_get_jit() ? "JIT" : "Classic");
 #else
                 snprintf(value, sizeof(value), "  n/a");
 #endif

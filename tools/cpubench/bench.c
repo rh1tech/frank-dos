@@ -623,6 +623,9 @@ static int fuzz(uint64_t seed, unsigned start, unsigned count, int verbose)
 			printf("%u:", c);
 			for (int i = 0; i < 14; i++) printf(" %08x", (unsigned)st[i]);
 			printf(" mem=%08x", fnv(2166136261u, mem + POOL_ADDR, POOL_PAGES * 4096));
+			if (verbose > 1)        /* (the segment registers: not in the hash) */
+				printf(" es=%04x cs=%04x ss=%04x ds=%04x", (unsigned)cpu->seg[0].sel, (unsigned)cpu->seg[1].sel,
+				       (unsigned)cpu->seg[2].sel, (unsigned)cpu->seg[3].sel);
 			if (rm16)       /* (frank-dos: the real-mode data and code, in the hash too) */
 				printf(" rmdata=%08x rmcode=%08x", fnv(2166136261u, mem + RM_DATA, RM_DATA_BYTES),
 				       fnv(2166136261u, mem + RM_CODE, 8192));

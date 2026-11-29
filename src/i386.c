@@ -4286,6 +4286,9 @@ static bool verbose;
 #ifndef FX16_ENABLE
 #define FX16_ENABLE 0           /* frank-dos: fastloop16.inc (with the overlay: its third variant) */
 #endif
+#ifndef FB16_ENABLE
+#define FB16_ENABLE 0           /* frank-dos: fastblock16.inc (with the overlay: its fourth variant, jit=3) */
+#endif
 #if EXEC1_OVERLAY
 #define EXEC1_JIT_FUNC(name) __attribute__((section(".ovl_jit." #name), noinline))
 #define EXEC1_JIT_DATA(name) __attribute__((section(".ovl_jit." #name)))
@@ -4422,6 +4425,29 @@ logic:
 #undef EXEC1_COLD_GUARD
 extern char __ovl_fx16_lma[], __ovl_fx16_size[];
 #endif
+#if FB16_ENABLE
+/* frank-dos, the fourth variant (jit=3): fastblock16.inc's block engine
+ * with a compact cpu_exec1 for what it gives back, cold opcodes in flash */
+#define EXEC1_COLD_GUARD(op) if (EXEC1_IS_COLD(op)) goto exec1_cold;
+#define EXEC1_HOT 1
+#define EXEC1_JIT 0
+#define EXEC1_COMPACT 1
+#define EXEC1_NAME cpu_exec1_fb
+#define EXEC1_ATTR __attribute__((section(".ovl_fb.cpu_exec1"), noinline, optimize(CPU_EXEC1_OPT)))
+#define EXEC1_TAB_ATTR __attribute__((section(".ovl_fb.pfxlabel")))
+#include "exec1.inc"
+#undef EXEC1_HOT
+#undef EXEC1_JIT
+#undef EXEC1_COMPACT
+#undef EXEC1_NAME
+#undef EXEC1_ATTR
+#undef EXEC1_TAB_ATTR
+#undef EXEC1_COLD_GUARD
+extern char __ovl_fb_lma[], __ovl_fb_size[];
+static bool fb_on;              /* (fastblock16.inc: the variant is in SRAM) */
+static void fb_flush(void);
+static void fb_release(void);
+#endif
 static bool fx16_on;            /* (fastloop.inc: fast_exec16 is in SRAM) */
 
 static bool (*exec1_fn)(CPUI386 *, int) = cpu_exec1_classic;
@@ -4430,9 +4456,23 @@ extern char __ovl_vma[], __ovl_classic_lma[], __ovl_classic_size[], __ovl_jit_lm
 
 /* the variant SRAM runs, before the CPU does (the jit setting, main.c) */
 /* mode: 0 the classic interpreter, 1 the compact one with the JIT,
- * 2 the 16-bit fast loop (FX16_ENABLE builds; else the classic one) */
+ * 2 the 16-bit fast loop (FX16_ENABLE builds; else the classic one),
+ * 3 the 16-bit block engine (FB16_ENABLE builds) */
 void cpui386_select_core(int mode)
 {
+#if FB16_ENABLE
+	fb_on = false;
+	fb_release();
+	if (mode == 3) {
+		memcpy(__ovl_vma, __ovl_fb_lma, (size_t)__ovl_fb_size);
+		__asm volatile ("dsb\n\tisb" ::: "memory");
+		exec1_fn = cpu_exec1_fb;
+		fx16_on = false;
+		fb_on = true;
+		fb_flush();
+		return;
+	}
+#endif
 #if FX16_ENABLE
 	if (mode == 2) {
 		memcpy(__ovl_vma, __ovl_fx16_lma, (size_t)__ovl_fx16_size);
@@ -5319,6 +5359,7 @@ static bool pmret(CPUI386 *cpu, bool opsz16, int off, bool isiret)
 #endif
 #include "fastloop.inc"
 #include "fastloop16.inc"
+#include "fastblock16.inc"
 #if CPU_XLAT && FX16_ENABLE
 /* the jit variant's copy of the 16-bit loop, in front of the translator */
 #define FX16_XLAT 1
@@ -5377,6 +5418,13 @@ void cpui386_step(CPUI386 *cpu, int stepcount)
 		cpu->stop = false;
 #endif
 	/* (fast_exec: in SRAM only with the overlay's fx16 variant, FX16_ON) */
+#if FB16_ENABLE
+	/* (no overlay: tools/cpubench, the engine on its own) */
+	if (fb_on || !EXEC1_OVERLAY) {
+		if (!fb_exec(cpu, stepcount))
+			cpu_exception(cpu);
+	} else
+#endif
 #if CPU_XLAT && FX16_ENABLE
 	if (xlat_slice) {
 		if (!xh_slice(cpu, stepcount))
@@ -5473,6 +5521,10 @@ void cpui386_reset(CPUI386 *cpu)
 {
 #if CPU_XLAT
 	jit_flush();
+#endif
+#if FB16_ENABLE
+	if (fb_on)
+		fb_flush();
 #endif
 	for (int i = 0; i < 8; i++) {
 		REGi(i) = 0;

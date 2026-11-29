@@ -623,6 +623,12 @@ if(CPU_JIT16 AND CPU_EXEC1_SRAM)
         # loop (src/fastloop16.inc) with a compact cpu_exec1
         if(CPU_FX16)
             target_compile_definitions(${BUILD_NAME} PRIVATE FX16_ENABLE=1)
+            # frank-dos: the fourth variant (jit=3), the 16-bit block engine
+            # (src/fastblock16.inc)
+            option(CPU_FB16 "the jit=3 variant: the 16-bit block engine" ON)
+            if(CPU_FB16)
+                target_compile_definitions(${BUILD_NAME} PRIVATE FB16_ENABLE=1)
+            endif()
         endif()
         # frank-dos: DnCraptor's x86 -> Thumb-2 translator (src/fdos/xlat,
         # libxlat below) in the JIT's place in the jit=1 variant

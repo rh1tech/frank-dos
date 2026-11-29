@@ -259,6 +259,8 @@ SECTIONS
          * hot code and its .bss (zeros in flash, copied with the rest) */
         .ovl_jit { KEEP(*(.ovl_jit*)) *libxlat.a:*(.time_critical* .bss .bss.* COMMON) . = ALIGN(4); }
         .ovl_fx16 { KEEP(*(.ovl_fx16*)) . = ALIGN(4); }
+        /* frank-dos: the fourth, fastblock16.inc's block engine (jit=3) */
+        .ovl_fb { KEEP(*(.ovl_fb*)) . = ALIGN(4); }
     } > RAM AT> FLASH_HI
     PROVIDE(__ovl_vma = ADDR(.ovl_classic));
     PROVIDE(__ovl_classic_lma = LOADADDR(.ovl_classic));
@@ -268,6 +270,8 @@ SECTIONS
     /* frank-dos: the third, fastloop16.inc with a compact cpu_exec1 (jit=2) */
     PROVIDE(__ovl_fx16_lma = LOADADDR(.ovl_fx16));
     PROVIDE(__ovl_fx16_size = SIZEOF(.ovl_fx16));
+    PROVIDE(__ovl_fb_lma = LOADADDR(.ovl_fb));
+    PROVIDE(__ovl_fb_size = SIZEOF(.ovl_fb));
 
     .tbss (NOLOAD) : {
         . = ALIGN(4);

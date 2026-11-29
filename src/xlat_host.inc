@@ -67,10 +67,21 @@ static uint32_t xh_pages[(XH_PAGES + 31) / 32];
 uint32_t xh_watch_lo, xh_watch_hi, xh_watch_n;
 struct xh_watch_hit { uint16_t cs, ip; uint32_t lin, len, host; } xh_watch_log[XH_WATCH_N];
 
+#if FB16_ENABLE
+/* (fastblock16.inc's: its pages with blocks, and the stores into them) */
+static bool fb_used;
+static inline bool fb_page_marked(uword page);
+static void fb_note_write(uword lin, uword len);
+#endif
+
 static inline bool jit_page_marked(uword page)
 {
 	if (unlikely(xh_watch_hi) && page >= xh_watch_lo >> 12 && page <= (xh_watch_hi - 1) >> 12)
 		return true;
+#if FB16_ENABLE
+	if (fb_used && fb_page_marked(page))
+		return true;
+#endif
 	return page < XH_PAGES && (xh_pages[page >> 5] >> (page & 31) & 1);
 }
 
@@ -99,6 +110,9 @@ static void __attribute__((noinline)) jit_inval(uword lin, uword len)
 {
 	if (xh_used)            /* (else the jit variant's code map isn't in SRAM: the watchpoint's page) */
 		xlat_note_write_n(lin, len);
+#if FB16_ENABLE
+	fb_note_write(lin, len);
+#endif
 }
 
 /* (guest_mem.h, disk.c, netredirect.c, the kernel: memory written without the CPU) */
@@ -106,6 +120,9 @@ void jit_note_write(uint32_t addr, uint32_t len)
 {
 	if (unlikely(xh_watch_hi))
 		xh_watch_note(NULL, addr, len, (uint32_t)__builtin_return_address(0));
+#if FB16_ENABLE
+	fb_note_write(addr, len);
+#endif
 	if (xh_used)
 		xlat_note_host_write(addr, len);
 }
