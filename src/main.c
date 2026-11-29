@@ -1764,6 +1764,18 @@ static void console_cmd(char *line) {
         sd_bench();
     }
 #endif
+    else if (!strncmp(line, "peek ", 5)) {           /* guest memory: "peek SEG:OFF [N]", hex */
+        unsigned seg = 0, off = 0, n = 64;
+        if (sscanf(line + 5, "%x:%x %u", &seg, &off, &n) >= 2) {
+            uint32_t lin = ((uint32_t)seg << 4) + off;
+            if (n > 512) n = 512;
+            for (unsigned i = 0; i < n; i++) {
+                if (!(i & 15)) printf("%s%04x:%04x ", i ? "\n" : "", seg, (off + i) & 0xffff);
+                printf(" %02x", lin + i < (uint32_t)pc->cpu->phys_mem_size ? pc->cpu->phys_mem[lin + i] : 0xff);
+            }
+            printf("\n");
+        }
+    }
     else if (sscanf(line, "rd %199s", path) == 1) {     /* a file read through FatFs, timed */
         FIL *const fp = &util_fil;
         enum { RD_BUF = 4096 };
