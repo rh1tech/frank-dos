@@ -211,7 +211,8 @@ SECTIONS
         __data_start__ = .;
         *(vtable)
 
-        *(.time_critical*)
+        /* (frank-dos: libxlat's go to the overlay's jit variant, below) */
+        *(EXCLUDE_FILE(*libxlat.a:*) .time_critical*)
 
         /* remaining .text and .rodata; i.e. stuff we exclude above because we want it in RAM */
         *(.text*)
@@ -254,7 +255,9 @@ SECTIONS
      * (.ovl_jit). Outside crt0's .data copy, which knows nothing of it. */
     OVERLAY : NOCROSSREFS {
         .ovl_classic { KEEP(*(.ovl_classic*)) . = ALIGN(4); }
-        .ovl_jit { KEEP(*(.ovl_jit*)) . = ALIGN(4); }
+        /* frank-dos: with CPU_XLAT, DnCraptor's translator's SRAM too, its
+         * hot code and its .bss (zeros in flash, copied with the rest) */
+        .ovl_jit { KEEP(*(.ovl_jit*)) *libxlat.a:*(.time_critical* .bss .bss.* COMMON) . = ALIGN(4); }
         .ovl_fx16 { KEEP(*(.ovl_fx16*)) . = ALIGN(4); }
     } > RAM AT> FLASH_HI
     PROVIDE(__ovl_vma = ADDR(.ovl_classic));

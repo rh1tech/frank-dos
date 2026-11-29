@@ -685,6 +685,9 @@ static inline bool __attribute__((always_inline)) plain_page(CPUI386 *cpu, uword
  * translate_fast and the fast loop take it as they take a paged one. The
  * entries go with tlb_clear when CR0.PG changes (MOV CR0), as paged ones do. */
 #include "jit16.h"
+#ifndef CPU_XLAT
+#define CPU_XLAT 0              /* frank-dos: DnCraptor's translator in the JIT's place (xlat_host.inc) */
+#endif
 #if JIT16
 static inline bool jit_page_marked(uword page);
 static void jit_flush(void) __attribute__((unused));
@@ -5300,11 +5303,40 @@ static bool pmret(CPUI386 *cpu, bool opsz16, int off, bool isiret)
 	return true;
 }
 
-#if JIT16
+#if CPU_XLAT
+#include "xlat_host.inc"
+#elif JIT16
 #include "jit16.inc"
 #endif
 #include "fastloop.inc"
 #include "fastloop16.inc"
+#if CPU_XLAT && FX16_ENABLE
+/* the jit variant's copy of the 16-bit loop, in front of the translator */
+#define FX16_XLAT 1
+#include "fastloop16.inc"
+#undef FX16_XLAT
+
+/* a jit=1 slice: translated code from where it starts if there is some
+ * (where the translator samples hot code), then the 16-bit loop, which goes
+ * back to translated code at a taken branch onto an entry of it */
+static bool XH_FUNC(xh_slice)(CPUI386 *cpu, int stepcount)
+{
+	bool stop;
+	int n = jit_enter(cpu, stepcount, false, &stop);
+	if (n > 0) {
+		cpu->cycle += n;
+		stepcount -= n;
+		if (stepcount <= 0 || cpu->halt || cpu->stop || (cpu->intr && (cpu->flags & IF)))
+			return true;
+	}
+	xh_fast = true;
+	bool ok = fast_exec16_x(cpu, stepcount);
+	xh_fast = false;
+	return ok;
+}
+#endif
+
+static void cpu_exception(CPUI386 *cpu);
 
 void cpui386_step(CPUI386 *cpu, int stepcount)
 {
@@ -5326,33 +5358,58 @@ void cpui386_step(CPUI386 *cpu, int stepcount)
 		return;
 	}
 
+#if CPU_XLAT
+	/* (the translator's compile time is paid out of the slice's: xlat_host.inc) */
+	const bool xlat_slice = exec1_fn == cpu_exec1;
+	const uint32_t xt0 = xlat_slice ? timer_hw->timerawl : 0;
+	const uint32_t xc0 = xlat_stats.translate_us;
+	/* (a native->guest call's return ends a slice, not the next ones: as fast_exec) */
+	if (xlat_slice)
+		cpu->stop = false;
+#endif
 	/* (fast_exec: in SRAM only with the overlay's fx16 variant, FX16_ON) */
-	if (!(FX16_ON ? fast_exec(cpu, stepcount) : EXEC1_CALL(cpu, stepcount))) {
-		/* frank-react: Win32 user mode has no IDT; faults go to the HLE
-		 * exception dispatcher (SEH), which sets up next_ip itself. */
-		if (cpu->exc_hook) {
-			cpu->next_ip = cpu->ip;
-			cpu->exc_hook(cpu, cpu->excno, cpu->excerr);
+#if CPU_XLAT && FX16_ENABLE
+	if (xlat_slice) {
+		if (!xh_slice(cpu, stepcount))
+			cpu_exception(cpu);
+	} else
+#endif
+	if (!(FX16_ON ? fast_exec(cpu, stepcount) : EXEC1_CALL(cpu, stepcount)))
+		cpu_exception(cpu);
+#if CPU_XLAT
+	if (xlat_slice)
+		xh_slice_done(xt0, xc0);
+#endif
+}
+
+/* a fault cpu_exec1 left (cpu->excno): through the IDT, or a double fault,
+ * or a reset */
+static void cpu_exception(CPUI386 *cpu)
+{
+	/* frank-react: Win32 user mode has no IDT; faults go to the HLE
+	 * exception dispatcher (SEH), which sets up next_ip itself. */
+	if (cpu->exc_hook) {
+		cpu->next_ip = cpu->ip;
+		cpu->exc_hook(cpu, cpu->excno, cpu->excerr);
+		return;
+	}
+	bool pusherr = false;
+	switch (cpu->excno) {
+	case EX_DF: case EX_TS: case EX_NP: case EX_SS: case EX_GP:
+	case EX_PF:
+		pusherr = true;
+	}
+	cpu->next_ip = cpu->ip;
+
+	if (cpu->excno == EX_DF) {
+		if (!call_isr(cpu, EX_DF, true, 1)) {
+			cpui386_reset(cpu);
 			return;
 		}
-		bool pusherr = false;
-		switch (cpu->excno) {
-		case EX_DF: case EX_TS: case EX_NP: case EX_SS: case EX_GP:
-		case EX_PF:
-			pusherr = true;
-		}
-		cpu->next_ip = cpu->ip;
-
-		if (cpu->excno == EX_DF) {
-			if (!call_isr(cpu, EX_DF, true, 1)) {
-				cpui386_reset(cpu);
-				return;
-			}
-		} else if (!call_isr(cpu, cpu->excno, pusherr, 1)) {
-			if (!call_isr(cpu, EX_DF, true, 1)) {
-				cpui386_reset(cpu);
-				return;
-			}
+	} else if (!call_isr(cpu, cpu->excno, pusherr, 1)) {
+		if (!call_isr(cpu, EX_DF, true, 1)) {
+			cpui386_reset(cpu);
+			return;
 		}
 	}
 }
@@ -5405,6 +5462,9 @@ bool cpui386_load_seg(CPUI386 *cpu, int seg, int sel)
 
 void cpui386_reset(CPUI386 *cpu)
 {
+#if CPU_XLAT
+	jit_flush();
+#endif
 	for (int i = 0; i < 8; i++) {
 		REGi(i) = 0;
 	}

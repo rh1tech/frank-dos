@@ -31,6 +31,13 @@ extern volatile uint32_t ps_outside;
 
 void ps_init(uint32_t sys_hz, uint32_t sample_hz);
 void ps_stop(void);
+/* (murm386's sampler classes code by these; DnCraptor's translator,
+ * src/fdos/xlat, publishes its arenas: here the RAM window covers them) */
+static inline void ps_set_arenas(uint32_t l1, uint32_t l1_size, uint32_t l1_tramp,
+                                 uint32_t l2, uint32_t l2_size, uint32_t l2_tramp)
+{
+	(void)l1; (void)l1_size; (void)l1_tramp; (void)l2; (void)l2_size; (void)l2_tramp;
+}
 
 #else
 

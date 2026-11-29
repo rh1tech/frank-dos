@@ -56,6 +56,9 @@
 #include "hle/boot.h"
 #include "hle/hle.h"
 #include "fdos/dosrt.h"
+#if CPU_XLAT
+#include "fdos/xlat/xlat.h"
+#endif
 #include "ini.h"
 #include "debug.h"
 #include "diskui.h"
@@ -1394,13 +1397,13 @@ static bool init_emulator(void) {
         return false;
     }
     config.mem_size -= FDOS_ARENA_BYTES;
-#if JIT16
+#if JIT16 && !CPU_XLAT
     /* the JIT's store of compiled blocks, under the kernel's data (jit16.h) */
     if (config_get_jit() == 1)
         config.mem_size -= JIT_STORE_BYTES;
 #endif
     pc = pc_new(vga_redraw, platform_poll, NULL, NULL, &config);
-#if JIT16
+#if JIT16 && !CPU_XLAT
     if (config_get_jit() == 1)
         jit_store_init((uint8_t *)PSRAM_BASE_ADDR + (8u << 20) - FDOS_ARENA_BYTES - JIT_STORE_BYTES, JIT_STORE_BYTES);
 #endif
@@ -1596,8 +1599,45 @@ static void console_cmd(char *line) {
     else if (!strcmp(line, "screen")) {        /* the text screen, as text */
         hle_screen();
     }
+#if CPU_XLAT
+    else if (sscanf(line, "xlat %d", &(int){0}) == 1) {   /* the translator (jit=1): 0 off, 1 on, 2 no ROM escapes, 3 no loop cuts */
+        extern bool xh_enabled, xh_no_escape, xh_no_cut;
+        int m = atoi(line + 5);
+        xh_enabled = m != 0;
+        xh_no_escape = m == 2;
+        xh_no_cut = m == 3;
+        printf("xlat %d\n", m);
+    }
+#endif
     else if (!strcmp(line, "jit")) {             /* the real-mode JIT's counters */
-#if JIT16
+#if CPU_XLAT
+        /* (DnCraptor's translator, src/fdos/xlat) */
+        printf("xlat: entries %lu translations %lu rejects %lu invalidations %lu flushes %lu evictions %lu "
+               "links %lu interp %lu side %lu cold %lu stack_skips %lu alloc_failed %lu code %lu B translate %lu us\n",
+               (unsigned long)xlat_stats.entries, (unsigned long)xlat_stats.translations,
+               (unsigned long)xlat_stats.rejects, (unsigned long)xlat_stats.invalidations,
+               (unsigned long)xlat_stats.flushes, (unsigned long)xlat_stats.evictions,
+               (unsigned long)xlat_stats.links, (unsigned long)xlat_stats.interp,
+               (unsigned long)xlat_stats.side_interp, (unsigned long)xlat_stats.cold,
+               (unsigned long)xlat_stats.stack_skips, (unsigned long)xlat_stats.alloc_failed,
+               (unsigned long)xlat_stats.code_bytes, (unsigned long)xlat_stats.translate_us);
+        extern uint32_t xh_stat_calls, xh_stat_mode, xh_stat_moment, xh_stat_noentry, xh_stat_runs, xh_stat_ran;
+        printf("xlat hook: calls %lu mode %lu moment %lu noentry %lu runs %lu ran %lu\n",
+               (unsigned long)xh_stat_calls, (unsigned long)xh_stat_mode, (unsigned long)xh_stat_moment,
+               (unsigned long)xh_stat_noentry, (unsigned long)xh_stat_runs, (unsigned long)xh_stat_ran);
+        extern uint32_t xh_why[8];
+        printf("xlat why: steps %lu int %lu mode %lu moment %lu invalid %lu deadline %lu sti %lu io %lu\n",
+               (unsigned long)xh_why[0], (unsigned long)xh_why[1], (unsigned long)xh_why[2],
+               (unsigned long)xh_why[3], (unsigned long)xh_why[4], (unsigned long)xh_why[5],
+               (unsigned long)xh_why[6], (unsigned long)xh_why[7]);
+        extern uint32_t xh_esc[3];
+        printf("xlat escapes: run %lu refused %lu ended early %lu\n",
+               (unsigned long)xh_esc[0], (unsigned long)xh_esc[1], (unsigned long)xh_esc[2]);
+        printf("xlat: exits branch %lu budget %lu side %lu stop %lu, guest insns %lu\n",
+               (unsigned long)xlat_stats.exits[0], (unsigned long)xlat_stats.exits[1],
+               (unsigned long)xlat_stats.exits[2], (unsigned long)xlat_stats.exits[3],
+               (unsigned long)xlat_stats.guest_insns);
+#elif JIT16
         extern uint32_t jit_stat_runs, jit_stat_insns, jit_stat_blocks, jit_stat_flushes, jit_stat_bails,
             jit_stat_invals, jit_stat_evicts, jit_stat_rekeys, jit_stat_steps2, jit_stat_recomp;
         extern uint32_t jit_stat_scale;

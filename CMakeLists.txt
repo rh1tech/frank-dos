@@ -613,7 +613,7 @@ if(FX_STATS)
 endif()
 if(CPU_JIT16 AND CPU_EXEC1_SRAM)
     target_compile_definitions(${BUILD_NAME} PRIVATE JIT16=1)
-    if(BOARD STREQUAL "NX")
+    if(BOARD STREQUAL "NX" OR BOARD STREQUAL "M2")
         # The CPU's SRAM as an overlay chosen at boot by the jit setting
         # (config.ini jit=0|1): the classic interpreter, or the compact one
         # with the JIT and a cache that fills the rest of the same SRAM.
@@ -623,6 +623,14 @@ if(CPU_JIT16 AND CPU_EXEC1_SRAM)
         # loop (src/fastloop16.inc) with a compact cpu_exec1
         if(CPU_FX16)
             target_compile_definitions(${BUILD_NAME} PRIVATE FX16_ENABLE=1)
+        endif()
+        # frank-dos: DnCraptor's x86 -> Thumb-2 translator (src/fdos/xlat,
+        # libxlat below) in the JIT's place in the jit=1 variant
+        # (src/xlat_host.inc); its SRAM is that variant's
+        option(CPU_XLAT "the jit=1 variant: DnCraptor's translator instead of jit16.inc" ON)
+        if(CPU_XLAT)
+            target_compile_definitions(${BUILD_NAME} PRIVATE CPU_XLAT=1 XLAT=1
+                XLAT_ARENA_SIZE=524288u XLAT_SRAM_ARENA_SIZE=8192u XLAT_SLICE_US=400u XLAT_TRACES=1)
         endif()
     endif()
     if(CPU_JIT16_STATS)     # (the per-block-run counters, read over SWD)
@@ -637,8 +645,8 @@ endif()
 # references them); the native application ABI's vsscanf (slot 102) needs them
 target_link_options(${BUILD_NAME} PRIVATE -Wl,-u,_scanf_i -Wl,-u,_scanf_float -Wl,-u,_printf_float)
 # frank-dos: the FreeDOS kernel's data in PSRAM needs its linker rules on
-# every board (NX has its own script, with the CPU overlay)
-if(NOT BOARD STREQUAL "NX" OR NOT (CPU_JIT16 AND CPU_EXEC1_SRAM))
+# every board (NX and M2 with the JIT have their own script, with the CPU overlay)
+if(NOT (BOARD STREQUAL "NX" OR BOARD STREQUAL "M2") OR NOT (CPU_JIT16 AND CPU_EXEC1_SRAM))
     pico_set_linker_script(${BUILD_NAME} ${CMAKE_CURRENT_LIST_DIR}/boards/memmap_m2.ld)
 endif()
 # The i386 core's fast loop (fastloop.inc) and its Thumb-2 kernel
@@ -686,6 +694,25 @@ target_compile_options(fdos PRIVATE -O2 -ffunction-sections -fdata-sections -Wno
 target_link_libraries(fdos PRIVATE pico_stdlib_headers hardware_pio_headers hardware_gpio_headers
     pico_time_headers hardware_sync_headers)
 target_include_directories(fdos PRIVATE ${CMAKE_CURRENT_LIST_DIR}/drivers/fatfs ${CMAKE_CURRENT_LIST_DIR}/drivers/sdcard)
+
+# DnCraptor's translator (src/fdos/xlat, unchanged from murm386): its own
+# library, so the linker script can put its .bss and hot code in the
+# overlay's jit variant (boards/memmap_nx_overlay.ld)
+if(CPU_XLAT AND CPU_JIT16 AND CPU_EXEC1_SRAM AND (BOARD STREQUAL "NX" OR BOARD STREQUAL "M2"))
+    add_library(xlat STATIC
+        src/fdos/xlat/arm_emit.c src/fdos/xlat/x86_decode.c src/fdos/xlat/x86_translate.c
+        src/fdos/xlat/xlat_cache.c src/fdos/xlat/xlat_hle.c)
+    target_include_directories(xlat BEFORE PRIVATE
+        ${CMAKE_CURRENT_LIST_DIR}/src/fdos/xlat
+        ${CMAKE_CURRENT_LIST_DIR}/src/fdos
+        ${CMAKE_CURRENT_LIST_DIR}/src
+        $<TARGET_PROPERTY:${BUILD_NAME},INCLUDE_DIRECTORIES>)
+    target_compile_definitions(xlat PRIVATE $<TARGET_PROPERTY:${BUILD_NAME},COMPILE_DEFINITIONS>)
+    target_compile_options(xlat PRIVATE -O2 -ffunction-sections -fdata-sections -Wno-unused-parameter -Wno-sign-compare)
+    target_link_libraries(xlat PRIVATE pico_stdlib_headers hardware_timer_headers hardware_sync_headers)
+    target_include_directories(xlat PRIVATE ${CMAKE_CURRENT_LIST_DIR}/drivers/fatfs)
+    target_link_libraries(${BUILD_NAME} xlat)
+endif()
 
 # xrip/pico-386's flash Quad Enable setup (drivers/flash-config/README.md)
 include(${CMAKE_CURRENT_LIST_DIR}/drivers/flash-config/CMakeLists.txt)

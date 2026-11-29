@@ -50,6 +50,14 @@
 #define IRAM_ATTR_FX
 #define FX_TAB_ATTR
 #endif
+/* the helpers fastloop16.inc's loop calls: with CPU_XLAT the jit variant
+ * has a copy of that loop too (xlat_host.inc), so they are outside the
+ * overlay */
+#if FX_OVL && CPU_XLAT
+#define IRAM_ATTR_FX_SHARED __attribute__((section(".time_critical.fx_shared"), noinline))
+#else
+#define IRAM_ATTR_FX_SHARED IRAM_ATTR_FX
+#endif
 
 typedef u32 __attribute__((aligned(1), may_alias)) u32u;
 typedef u16 __attribute__((aligned(1), may_alias)) u16u;
@@ -189,7 +197,7 @@ slow:
 /* a TLB miss: the entry for la filled (and tagged) the way cpu_exec1's
  * access would, if that succeeds; false for anything else (an access
  * across pages, a fault to raise: the instruction falls back) */
-static bool IRAM_ATTR_FX fx_fill(CPUI386 *cpu, uword la, int size, int w)
+static bool IRAM_ATTR_FX_SHARED fx_fill(CPUI386 *cpu, uword la, int size, int w)
 {
 	uword paddr, lpgno = la >> 12;
 	if ((la & 0xfff) > 0x1000u - size)
@@ -198,7 +206,11 @@ static bool IRAM_ATTR_FX fx_fill(CPUI386 *cpu, uword la, int size, int w)
 		if (!plain_page(cpu, la))
 			return false;
 		tlb_tag_identity(cpu, la);
-		return true;
+		/* (frank-dos: a store to a page with translated code, which has no
+		 * write tag, is cpu_exec1's: its translate_laddr tells the
+		 * translator, xlat_host.inc) */
+		struct tlb_entry *e = &cpu->tlb.tab[lpgno % tlb_size];
+		return (w ? e->wtag : e->rtag) == lpgno;
 	}
 	if (!translate_lpgno(cpu, w ? 2 : 1, lpgno, la, cpu->cpl, &paddr))
 		return false;
@@ -208,7 +220,7 @@ static bool IRAM_ATTR_FX fx_fill(CPUI386 *cpu, uword la, int size, int w)
 
 /* the host address of the code page at CS:eip (lin), if the TLB has it or
  * can have it without a fault (nothing is raised: cr2 and excno stay) */
-static const u8 *IRAM_ATTR_FX fx_code_ptr(CPUI386 *cpu, uword eip, uword lin)
+static const u8 *IRAM_ATTR_FX_SHARED fx_code_ptr(CPUI386 *cpu, uword eip, uword lin)
 {
 	OptAddr res;
 	uword cr2 = cpu->cr2, excerr = cpu->excerr;
@@ -224,7 +236,7 @@ static const u8 *IRAM_ATTR_FX fx_code_ptr(CPUI386 *cpu, uword eip, uword lin)
 
 /* the instruction fetch's page to the one at CS:eip (lin), if it is plain
  * memory and the TLB has it or can have it (a fault: cpu_exec1 raises it) */
-static bool IRAM_ATTR_FX fx_code_page(CPUI386 *cpu, uword eip, uword lin)
+static bool IRAM_ATTR_FX_SHARED fx_code_page(CPUI386 *cpu, uword eip, uword lin)
 {
 	OptAddr res;
 	if (!translate8r(cpu, &res, SEG_CS, eip) || res.res != ADDR_OK1)

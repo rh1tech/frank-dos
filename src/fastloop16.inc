@@ -25,7 +25,9 @@
 #define FX16_ENABLE 0
 #endif
 
-#if FX16_ENABLE
+#if FX16_ENABLE && !defined(FX16_COMMON)
+/* (included twice with CPU_XLAT: this part once, the loop for each variant) */
+#define FX16_COMMON
 static inline bool fx16_mode(CPUI386 *cpu)
 {
 	/* (TF: single steps are cpu_exec1's; V86 too, for now). SS 16 or
@@ -128,6 +130,7 @@ const u8 *fx16_ea(CPUI386 *cpu, const u8 *p, uword *ea, int *dseg)
 #define F16_IP(ptr) ((uword)((uintptr_t)(ptr) - fb))
 #define F16_GO(newip) do { \
 	pc = fb + ((newip) & 0xffff); \
+	F16_XCUT(csb + ((pc - fb) & 0xffff)); \
 	goto loop; \
 } while (0)
 /* CS changed (far transfers): a new code page from scratch */
@@ -139,6 +142,7 @@ const u8 *fx16_ea(CPUI386 *cpu, const u8 *p, uword *ea, int *dseg)
 	wlo = 1; \
 	wlen = 0; \
 	wend = 0; \
+	F16_XCUT(csb + pc); \
 	goto loop; \
 } while (0)
 
@@ -206,15 +210,29 @@ const u8 *fx16_ea(CPUI386 *cpu, const u8 *p, uword *ea, int *dseg)
 		F16_NEXT; \
 	}
 
+#endif /* FX16_COMMON */
+
+#if FX16_ENABLE
+/* The loop. FX16_XLAT: the copy in the jit variant (xlat_host.inc), which
+ * runs translated code where a taken branch lands on an entry of it */
+#if FX16_XLAT
+#define FX16_NAME fast_exec16_x
+#define FX16_ATTR __attribute__((section(".ovl_jit.fast_exec16"), noinline))
+#define FX16_TAB_ATTR __attribute__((section(".ovl_jit.fx16_tab")))
+#define F16_XCUT(lin) do { if (!xh_no_cut && xlat_map_test(lin)) goto xcut; } while (0)
 /* (with the overlay: its third variant, boards/memmap_nx_overlay.ld) */
-#if EXEC1_OVERLAY
+#elif EXEC1_OVERLAY
+#define FX16_NAME fast_exec16
 #define FX16_ATTR __attribute__((section(".ovl_fx16.fast_exec16"), noinline))
 #define FX16_TAB_ATTR __attribute__((section(".ovl_fx16.fx16_tab")))
+#define F16_XCUT(lin) ((void)0)
 #else
+#define FX16_NAME fast_exec16
 #define FX16_ATTR IRAM_ATTR_FX
 #define FX16_TAB_ATTR FX_TAB_ATTR
+#define F16_XCUT(lin) ((void)0)
 #endif
-static bool FX16_ATTR fast_exec16(CPUI386 *cpu, int stepcount)
+static bool FX16_ATTR FX16_NAME(CPUI386 *cpu, int stepcount)
 {
 #define A(OP) &&op16_alu_ ## OP ## _0, &&op16_alu_ ## OP ## _1, &&op16_alu_ ## OP ## _2, \
 	&&op16_alu_ ## OP ## _3, &&op16_alu_ ## OP ## _4, &&op16_alu_ ## OP ## _5
@@ -1146,6 +1164,24 @@ op16_std:
 	cpu->flags |= DF;
 	F16_NEXT;
 
+#if FX16_XLAT
+xcut:
+	/* a taken branch to translated code: it runs from there (xlat_host.inc) */
+	cpu->next_ip = pc - fb;
+	cpu->ip = cpu->next_ip;
+	cpu->cycle += steps0 - stepcount;
+	{
+		bool xstop;
+		int n = jit_enter(cpu, stepcount, true, &xstop);
+		if (n > 0) {
+			cpu->cycle += n;
+			stepcount -= n;
+			if (stepcount <= 0 || cpu->halt || cpu->stop || (cpu->intr && (cpu->flags & IF)))
+				return true;
+		}
+	}
+	goto again;
+#endif
 fallback:
 	/* the instruction from its start, by cpu_exec1 (which counts it) */
 fallback_here:
@@ -1191,5 +1227,8 @@ fallback_here:
 		return true;
 	goto again;
 }
-#undef F16_NEXT
+#undef FX16_NAME
+#undef FX16_ATTR
+#undef FX16_TAB_ATTR
+#undef F16_XCUT
 #endif /* FX16_ENABLE */
