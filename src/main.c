@@ -1784,6 +1784,11 @@ static void console_cmd(char *line) {
         }
     }
 #endif
+    else if (sscanf(line, "dbgxms %d", &(int){0}) == 1) {   /* the next N XMS driver calls, logged */
+        extern int fdos_dbg_xms;
+        fdos_dbg_xms = atoi(line + 7);
+        printf("dbgxms %d\n", fdos_dbg_xms);
+    }
     else if (!strncmp(line, "peek ", 5)) {           /* guest memory: "peek SEG:OFF [N]", hex */
         unsigned seg = 0, off = 0, n = 64;
         if (sscanf(line + 5, "%x:%x %u", &seg, &off, &n) >= 2) {

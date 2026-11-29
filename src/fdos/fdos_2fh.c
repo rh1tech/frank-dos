@@ -648,8 +648,21 @@ umb_t *get_free_umb_block(const uint16_t size) {
     return best;
 }
 
+int frank_printf(const char *fmt, ...);   /* bios_shim.c: the console */
+int fdos_dbg_xms;               /* (~C dbgxms N~: the next N XMS calls on the console) */
+static bool xms_handler_impl(CPU* cpu, bios_callback_params_t* params);
 static bool xms_handler(CPU* cpu, bios_callback_params_t* params) {
-//    printf("xms_handler(%02xh)\n", CPU_AH);
+    if (fdos_dbg_xms <= 0)
+        return xms_handler_impl(cpu, params);
+    fdos_dbg_xms--;
+    const uint16_t ax = CPU_AX, bx = CPU_BX, dx = CPU_DX;
+    bool r = xms_handler_impl(cpu, params);
+    frank_printf("xms %02x ax %04x bx %04x dx %04x -> ax %04x bx %04x dx %04x\n",
+           ax >> 8, ax, bx, dx, CPU_AX, CPU_BX, CPU_DX);
+    return r;
+}
+
+static bool xms_handler_impl(CPU* cpu, bios_callback_params_t* params) {
     switch (CPU_AH) {
         case XMS_VERSION:
             // Get XMS Version
@@ -1705,6 +1718,8 @@ bool fdos_2fh(CPU* cpu) {
     if (CPU_AH == 0x14)
         return fdos_nls_2fh(cpu);
     else
+    if (CPU_AH == 0x43 && fdos_dbg_xms > 0)
+        frank_printf("int2f ax %04x from %04x:%04x\n", CPU_AX, CPU_CS, CPU_IP);
     if (CPU_AX == 0x4300)
         CPU_AL = 0x80;
     else 
