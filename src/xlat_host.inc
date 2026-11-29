@@ -60,20 +60,52 @@ void jit_store_init(void *base, uint32_t bytes) { (void)base; (void)bytes; }
 #define XH_PAGES (XLAT_CODE_LIMIT >> 12)
 static uint32_t xh_pages[(XH_PAGES + 31) / 32];
 
+/* A write watchpoint (~C watch LIN LEN~, a debugging aid): its page takes
+ * the same slow way, and the stores into [lo, hi) are logged, the guest's
+ * CS:IP or, for memory written without the CPU, the host's caller. */
+#define XH_WATCH_N 16
+uint32_t xh_watch_lo, xh_watch_hi, xh_watch_n;
+struct xh_watch_hit { uint16_t cs, ip; uint32_t lin, len, host; } xh_watch_log[XH_WATCH_N];
+
 static inline bool jit_page_marked(uword page)
 {
+	if (unlikely(xh_watch_hi) && page >= xh_watch_lo >> 12 && page <= (xh_watch_hi - 1) >> 12)
+		return true;
 	return page < XH_PAGES && (xh_pages[page >> 5] >> (page & 31) & 1);
+}
+
+static void __attribute__((noinline)) xh_watch_note(CPUI386 *cpu, uint32_t lin, uint32_t len, uint32_t host)
+{
+	if (!xh_watch_hi || lin >= xh_watch_hi || lin + len <= xh_watch_lo)
+		return;
+	struct xh_watch_hit *h = &xh_watch_log[xh_watch_n++ % XH_WATCH_N];
+	h->cs = cpu ? cpu->seg[SEG_CS].sel : 0;
+	h->ip = cpu ? cpu->ip : 0;
+	h->lin = lin;
+	h->len = len;
+	h->host = host;
+}
+
+void xh_watch_set(CPUI386 *cpu, uint32_t lin, uint32_t len)
+{
+	xh_watch_lo = lin;
+	xh_watch_hi = len ? lin + len : 0;
+	xh_watch_n = 0;
+	tlb_clear(cpu);
 }
 
 /* (out of line, outside the overlay: translate_laddr is every variant's) */
 static void __attribute__((noinline)) jit_inval(uword lin, uword len)
 {
-	xlat_note_write_n(lin, len);
+	if (xh_used)            /* (else the jit variant's code map isn't in SRAM: the watchpoint's page) */
+		xlat_note_write_n(lin, len);
 }
 
 /* (guest_mem.h, disk.c, netredirect.c, the kernel: memory written without the CPU) */
 void jit_note_write(uint32_t addr, uint32_t len)
 {
+	if (unlikely(xh_watch_hi))
+		xh_watch_note(NULL, addr, len, (uint32_t)__builtin_return_address(0));
 	if (xh_used)
 		xlat_note_host_write(addr, len);
 }

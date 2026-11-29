@@ -1764,6 +1764,26 @@ static void console_cmd(char *line) {
         sd_bench();
     }
 #endif
+#if CPU_XLAT
+    else if (!strncmp(line, "watch", 5)) {          /* "watch LIN LEN": a write watchpoint (hex); "watch": its log */
+        extern uint32_t xh_watch_lo, xh_watch_hi, xh_watch_n;
+        extern struct xh_watch_hit { uint16_t cs, ip; uint32_t lin, len, host; } xh_watch_log[16];
+        extern void xh_watch_set(CPU *cpu, uint32_t lin, uint32_t len);
+        unsigned lin, len;
+        if (sscanf(line + 5, "%x %x", &lin, &len) == 2) {
+            xh_watch_set(pc->cpu, lin, len);
+            printf("watch %05x+%x\n", lin, len);
+        } else {
+            printf("watch %05lx-%05lx: %lu hits\n", (unsigned long)xh_watch_lo, (unsigned long)xh_watch_hi,
+                   (unsigned long)xh_watch_n);
+            for (unsigned i = 0; i < 16 && i < xh_watch_n; i++) {
+                const struct xh_watch_hit *h = &xh_watch_log[i];
+                printf("  %05lx+%lu %s %04x:%04x host %08lx\n", (unsigned long)h->lin, (unsigned long)h->len,
+                       h->host ? "host" : "cpu ", h->cs, h->ip, (unsigned long)h->host);
+            }
+        }
+    }
+#endif
     else if (!strncmp(line, "peek ", 5)) {           /* guest memory: "peek SEG:OFF [N]", hex */
         unsigned seg = 0, off = 0, n = 64;
         if (sscanf(line + 5, "%x:%x %u", &seg, &off, &n) >= 2) {

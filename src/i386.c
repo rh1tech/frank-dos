@@ -694,6 +694,10 @@ static void jit_flush(void) __attribute__((unused));
 static void jit_inval(uword lin, uword len);
 static int jit_enter(CPUI386 *cpu, int budget, bool add, bool *stop);
 #endif
+#if CPU_XLAT
+extern uint32_t xh_watch_hi;           /* (the write watchpoint, xlat_host.inc) */
+static void xh_watch_note(CPUI386 *cpu, uint32_t lin, uint32_t len, uint32_t host);
+#endif
 
 static inline void tlb_tag_identity(CPUI386 *cpu, uword laddr)
 {
@@ -819,8 +823,13 @@ static IRAM_ATTR_X1 bool translate_laddr(CPUI386 *cpu, OptAddr *res, int rwm, uw
 		res->addr1 = laddr;
 #if JIT16
 		/* a store into compiled code: the blocks go (jit16.inc) */
-		if ((rwm & 2) && (jit_page_marked(laddr >> 12) || jit_page_marked((laddr + size - 1) >> 12)))
+		if ((rwm & 2) && (jit_page_marked(laddr >> 12) || jit_page_marked((laddr + size - 1) >> 12))) {
+#if CPU_XLAT
+			if (unlikely(xh_watch_hi))
+				xh_watch_note(cpu, laddr, size, 0);
+#endif
 			jit_inval(laddr, size);
+		}
 #endif
 		if (res->res == ADDR_OK1)
 			tlb_tag_identity(cpu, laddr);
