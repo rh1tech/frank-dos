@@ -1664,6 +1664,13 @@ static void console_cmd(char *line) {
         printf("ps: not in this build (-DPC_SAMPLE=ON)\n");
 #endif
     }
+    else if (!strcmp(line, "gps")) {                 /* the guest's hottest code (PC_SAMPLE builds, jit=0) */
+#if PC_SAMPLE
+        ps_greport(40);
+#else
+        printf("gps: not in this build (-DPC_SAMPLE=ON)\n");
+#endif
+    }
     else if (!strcmp(line, "ophist") || !strcmp(line, "ophist0")) {   /* the opcode histogram (-DEXEC1_OPHIST=1) */
 #if EXEC1_OPHIST
         extern uint32_t exec1_ophist[2][256];

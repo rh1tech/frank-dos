@@ -26,6 +26,7 @@ extern uint32_t ps_hist[PS_BUCKETS];
 extern uint32_t ps_fhist[PS_FBUCKETS];
 void ps_report(int top);                /* the console's ~C ps~ (~C ps0~: from zero) */
 void ps_clear(void);
+void ps_greport(int top);               /* the guest's CS:IP (~C gps~) */
 extern volatile uint32_t ps_total;
 extern volatile uint32_t ps_outside;
 
