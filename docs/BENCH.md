@@ -20,7 +20,7 @@ FRANK Next master, 504 MHz, PSRAM 133 MHz, flash 84 MHz, HDMI. Run with `tools/b
 | 2026-11-25 | jit=2 with fastloop.inc's 32-bit loop in the same overlay | **10.140** | | | 4159 realtics |
 | 2026-11-30 | M2 board (504 MHz, PSRAM 133): jit=2 | 10.02 | | | 4208 realtics; the baseline for jit=4 |
 | 2026-11-30 | M2: **jit=4, src/fcore + src/xjit** (heat 16, 173 KB code cache, VGA split at 160 KB) | **20.3–20.9** | 15067 | 2259.0K | ×2 on jit=2; CheckIt's CPU test shows "Maximum Performance Level Reached" (80486, 146.6 MHz). The split broke DOS Doom 1.9 on HDMI |
-| 2026-11-30 | M2: jit=4, VGA split at 192 KB, scanout prefetch, 141 KB code cache (heat 16, not retuned) | 17.31 | | | DOS Doom 1.9 clean on HDMI; 61 flushes |
+| 2026-11-30 | M2: jit=4, VGA split at 192 KB, 141 KB code cache (heat 16, not retuned) | 17.31 | | | DOS Doom 1.9 clean on HDMI; 61 flushes |
 
 Notes:
 - `--no-jit` builds put the interpreter in a slower layout (4.412 fps, 4361, 1518.3K): compare with `jit=0` at run time, not with `--no-jit`.
@@ -48,6 +48,8 @@ where they end. Doom 286 map 11 timedemo, 1205 gametics each:
 
 - The whole 256 KB of VGA memory in PSRAM broke the HDMI scanout (lines read from PSRAM in the line IRQ miss their deadline). The 160 KB split broke it too, for DOS Doom 1.9: three Mode Y pages of 320x200 end at 190.5 KB (Wolf3D's as well), and the third page's lower rows came from PSRAM. Now: 192 KB in SRAM, and gfx_run() (drivers/vga/gfx_fetch.c) fetches a line in PSRAM by DMA a line ahead (the step between lines predicts it; vblank gives each frame's first line). A line IRQ that runs over makes the next two lines repeat a row, so core 1's loop and its HDMI watchdog still run.
 - Profile at 20 fps (PC sampler, mid-demo): translated code ~50%, fcore ~12% (for ~3% of the instructions: code not yet hot after a flush), cpu_exec1 for HLE traps, IRET, REP string ops ~5%, the dispatcher ~5%, translation ~5%. 39-50 cycles per x86 instruction; 96-97% XIP cache hits.
+- DOS/4GW Doom 1.9 (`doom386 -timedemo demo1`, 1710 gametics) under jit=4: 53,374 realtics at first (829,100 full flushes: writes next to its code, and its self-modifying drawers); a write now kills only the blocks it overlaps, and an address killed twice stays the interpreter's: **14,856 realtics** (jit=2 on the Next: 13,388). What's left: 18M instructions run by cpu_exec1 from blocks (SHLD/SHRD imm 6.7M, shifts by CL 2.3M, OUT 2.3M, PUSHA/POPA 2.2M, segment loads in protected mode 0.8M) and 76M slow memory accesses (VGA).
+- A DMA prefetch of scanout lines from PSRAM, and an XIP-stream one, both lost the HDMI sync while core 0 kept the QSPI busy: what's displayed must stay in SRAM (the split at 192 KB).
 - Board-to-board flashes of the same code can differ by ~3% (the flash layout moves; XIP cache conflicts): small changes are measured on qemu (`tools/cpubench/run.sh arm` with a Doom 286 replay), not on the board.
 
 ## The JIT on Doom 286, profiled (2026-11-24, NX at 378 MHz)

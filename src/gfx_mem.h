@@ -5,10 +5,9 @@
  * jit=4 code cache). Below 192 KB: mode 13h, text, three Mode X/Y pages of
  * 320x200 (Wolf3D's and DOS Doom's third page ends at 190.5 KB), font slots
  * 0-5. Above it: a fourth page, 320x240 page flipping, font slots 6-7, the
- * end of a 640x400 VBE screen. Everything that addresses VGA memory by its
- * offset goes through gfx_at(); a renderer's line through gfx_run(), which
- * fetches lines in PSRAM by DMA a line ahead (drivers/vga/gfx_fetch.c):
- * read in the line IRQ itself, they made the HDMI output lose sync.
+ * end of a 640x400 VBE screen: shown, those lines are slow (gfx_run).
+ * Everything that addresses VGA memory by its offset goes through gfx_at();
+ * a renderer's line through gfx_run().
  */
 #ifndef GFX_MEM_H
 #define GFX_MEM_H
@@ -36,14 +35,22 @@ static inline __attribute__((always_inline)) uint8_t *gfx_at(uint32_t off)
 	return off < GFX_LO_BYTES ? gfx_buffer + off : gfx_hi + (off - GFX_LO_BYTES);
 }
 
-/* n bytes from offset off, wrapping at 256 KB, for a renderer's line (the
- * scanout's line IRQ, core 1): where they are, or a copy. Lines reaching
- * into PSRAM are fetched by DMA a line ahead (drivers/vga/gfx_fetch.c):
- * read from PSRAM in the IRQ itself, a line of them took too long and the
- * HDMI output lost sync. tmp: n bytes for a copy. */
-const uint8_t *gfx_run(uint32_t off, uint32_t n, uint8_t *tmp);
-void gfx_fetch_init(void);      /* (the renderer's init: a DMA channel) */
-void gfx_fetch_hint(uint32_t off);      /* (vblank: the next frame starts at off) */
+/* n bytes from offset off, wrapping at 256 KB: where they are, or a copy
+ * in tmp (n of its bytes) when they aren't in one piece. A line from the
+ * PSRAM part is slow for the scanout's line IRQ (a page of them lost the
+ * HDMI sync; a DMA or XIP-stream prefetch did too: core 0 keeps the QSPI
+ * busy), so what's displayed must stay below GFX_LO_BYTES. */
+static inline __attribute__((always_inline)) const uint8_t *gfx_run(uint32_t off, uint32_t n, uint8_t *tmp)
+{
+	off &= GFX_BYTES - 1;
+	if (off + n <= GFX_LO_BYTES)
+		return gfx_buffer + off;
+	if (off >= GFX_LO_BYTES && off + n <= GFX_BYTES)
+		return gfx_hi + (off - GFX_LO_BYTES);
+	for (uint32_t i = 0; i < n; i++)
+		tmp[i] = *gfx_at((off + i) & (GFX_BYTES - 1));
+	return tmp;
+}
 #else
 extern uint8_t gfx_buffer[GFX_BYTES];
 #define GFX_ONE_PIECE(a, n) 1
@@ -57,8 +64,7 @@ static inline __attribute__((always_inline)) const uint8_t *gfx_run(uint32_t off
 	(void)tmp;
 	return gfx_buffer + off;
 }
-static inline void gfx_fetch_init(void) {}
-static inline void gfx_fetch_hint(uint32_t off) { (void)off; }
+
 #endif
 
 #endif

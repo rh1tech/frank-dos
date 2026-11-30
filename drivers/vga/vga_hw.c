@@ -1027,7 +1027,6 @@ static void __isr __time_critical_func(dma_handler_vga)(void) {
                     lo = cr[0x0d];
                 } while (hi != cr[0x0c]);
                 frame_vram_offset = (uint16_t)((hi << 8) | lo);
-                gfx_fetch_hint((uint32_t)frame_vram_offset << 2);   /* (its first line, if in PSRAM) */
                 frame_pixel_panning = vga_state->ar[0x13] & 0x07;
                 int lc = (int)cr[0x18]
                        | (((int)cr[0x07] & 0x10) << 4)
@@ -1108,7 +1107,6 @@ void vga_hw_set_boot_output(bool select_vga)
 }
 
 void vga_hw_init(void) {
-    gfx_fetch_init();   /* (lines in PSRAM: gfx_mem.h) */
     for(uint32_t i = 0; i < 256; ++i) {
         spread8_lut[i] = spread8(i);
     }

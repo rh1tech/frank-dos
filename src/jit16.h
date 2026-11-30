@@ -22,7 +22,7 @@
 #define GFX_PSRAM_BYTES 0u
 #endif
 /* jit=4's (src/xjit) block table, the same way */
-#define XJ_PSRAM_BYTES (128u * 1024u)
+#define XJ_PSRAM_BYTES (144u * 1024u)
 #if XJIT_ENABLE
 void xj_psram_init(void *at);
 #endif

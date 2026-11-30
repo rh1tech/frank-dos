@@ -110,7 +110,7 @@ struct xj_heat { uint16_t tag; uint8_t runs, n; };
  * memory at boot, as jit16.inc's store: xj_psram_init) */
 static struct xj_heat *xj_heat;
 static struct xj_blk *xj_blks;
-static uint16_t *xj_hash, *xj_mstart, *xj_mpool;
+static uint16_t *xj_hash, *xj_mstart, *xj_mpool, *xj_pnext, *xj_blen;
 void xj_psram_init(void *at)
 {
 	xj_blks = at;
@@ -118,15 +118,17 @@ void xj_psram_init(void *at)
 	xj_heat = (struct xj_heat *)(xj_hash + XJ_HASH);
 	xj_mstart = (uint16_t *)(xj_heat + XJ_HEAT);
 	xj_mpool = xj_mstart + XJ_BLKS;
+	xj_pnext = xj_mpool + XJ_MPOOL;
+	xj_blen = xj_pnext + XJ_BLKS;
 	memset(at, 0, XJ_PSRAM_BYTES);
 }
 #else
 static struct xj_heat xj_heat[XJ_HEAT];
 static struct xj_blk xj_blks[XJ_BLKS];
-static uint16_t xj_hash[XJ_HASH], xj_mstart[XJ_BLKS], xj_mpool[XJ_MPOOL];
+static uint16_t xj_hash[XJ_HASH], xj_mstart[XJ_BLKS], xj_mpool[XJ_MPOOL], xj_pnext[XJ_BLKS], xj_blen[XJ_BLKS];
 #endif
 _Static_assert(sizeof(struct xj_blk) * XJ_BLKS + 2 * XJ_HASH + sizeof(struct xj_heat) * XJ_HEAT +
-	       2 * XJ_BLKS + 2 * XJ_MPOOL <= XJ_PSRAM_BYTES,
+	       2 * XJ_BLKS + 2 * XJ_MPOOL + 4 * XJ_BLKS <= XJ_PSRAM_BYTES,
 	       "xjit: its PSRAM (jit16.h's XJ_PSRAM_BYTES)");
 static unsigned xj_mfree;               /* xj_mpool's next */
 static uint16_t XJ_DATA(code) xj_code[XJ_CODE_BYTES / 2] __attribute__((aligned(4)));
@@ -181,8 +183,10 @@ uint32_t xj_stat_blocks, xj_stat_flushes, xj_stat_interp, xj_stat_inval, xj_stat
  * 64-byte pieces that hold it: a store elsewhere on such a page (data next
  * to code: dhry's globals, Wolf3D's) takes the slow way but drops nothing.
  * Open addressing on the page number; full: the cache goes. */
-#define XJ_CPAGES 64u
-struct xj_cpage { uint32_t page; uint32_t lo, hi; };    /* (page + 1, 0: free; the pieces' bits) */
+#define XJ_CPAGES 128u
+/* (page + 1, 0: free; the 64-byte pieces with code, by bit; the blocks that
+ * begin in the page, chained by xj_pnext) */
+struct xj_cpage { uint32_t page; uint32_t lo, hi; uint16_t head, pad; };
 static struct xj_cpage XJ_DATA(cpages) xj_cpages[XJ_CPAGES];
 static unsigned xj_ncpages;
 
@@ -301,7 +305,10 @@ static struct xj_cpage *xj_cpage_find(uword page)
 
 static inline bool xj_page_marked(uword page)
 {
-	return xj_ncpages && xj_cpage_find(page);
+	if (!xj_ncpages)
+		return false;
+	struct xj_cpage *c = xj_cpage_find(page);
+	return c && (c->lo | c->hi);    /* (no code left there: stores the fast way again) */
 }
 
 /* [lin, lin + len) has translated code in it */
@@ -331,7 +338,7 @@ static bool xj_code_mark(CPUI386 *cpu, uword lin, uword len)
 			while (xj_cpages[i].page)
 				i = (i + 1) & (XJ_CPAGES - 1);
 			c = &xj_cpages[i];
-			*c = (struct xj_cpage){ page + 1, 0, 0 };
+			*c = (struct xj_cpage){ page + 1, 0, 0, 0, 0 };
 			xj_ncpages++;
 #if FCORE_ENABLE
 			fc_wslow = true;        /* (fcore's stores: through the TLB from now on) */
@@ -350,13 +357,88 @@ static bool xj_code_mark(CPUI386 *cpu, uword lin, uword len)
 	return true;
 }
 
-/* a write hit translated code: it all goes (true) */
+/* ---- a write into translated code: the blocks it hits go, not all ---- */
+
+#define XJ_DEAD 0xffu           /* (a block's mode: killed, never found again) */
+#define XJ_SMC_MAX 2            /* (killed so often: not translated again, xj_translate) */
+uint32_t xj_stat_kill, xj_stat_nosmc;
+
+static void xj_emit_exit_data(xj_buf *b, int kind, int aux, uint32_t eip);
+
+/* bk is found no more; its code leaves for its start: its first
+ * instruction is an exit (linked to bk's next translation, once there is
+ * one), so the links into it still go somewhere right */
+static void xj_kill(struct xj_blk *bk)
+{
+	bk->mode = XJ_DEAD;
+	if (!bk->ninsn)
+		return;
+	uint16_t *e = xj_entry(bk), *p = e + bk->ehw;
+	xj_buf b = { p, p + 5, false };
+	xe_bl(&b, xj_leave);
+	xj_emit_exit_data(&b, XE_LINK, 2, bk->lin - bk->csbase);
+	__asm volatile ("dsb\n\tisb" ::: "memory");
+	for (unsigned i = 0; i < XJ_IND; i++)
+		if (xj_indt[i].code == ((uintptr_t)e | 1))
+			xj_indt[i].mode = 0;
+#if FCORE_ENABLE
+	for (unsigned i = 0; i < FC_HOT; i++)
+		if (fc_hott[i].code == e)
+			fc_hott[i].code = NULL;
+#endif
+	xj_stat_kill++;
+}
+
+/* a live block of page's list or the one before (blocks reach into the
+ * next page) overlapping [lin, lin + len): kill them (kill) or say if any */
+static bool xj_blocks_at(uword lin, uword len, bool kill)
+{
+	bool any = false;
+	uword p0 = lin >> 12, p1 = (lin + len - 1) >> 12;
+	for (uword p = p0 ? p0 - 1 : 0; p <= p1; p++) {
+		struct xj_cpage *c = xj_cpage_find(p);
+		if (!c)
+			continue;
+		for (unsigned i = c->head; i; i = xj_pnext[i]) {
+			struct xj_blk *bk = &xj_blks[i];
+			if (bk->mode != XJ_DEAD && bk->lin < lin + len && lin < bk->lin + xj_blen[i]) {
+				if (!kill)
+					return true;
+				xj_kill(bk);
+				any = true;
+			}
+		}
+	}
+	return any;
+}
+
+/* [lin, lin + len) written: the blocks there go; its 64-byte pieces stay
+ * marked only where other code is (true: something went) */
+static bool xj_kill_range(uword lin, uword len)
+{
+	if (!xj_blocks_at(lin, len, true))
+		return false;
+	for (uword a = lin & ~63u; a < lin + len; a += 64) {
+		struct xj_cpage *c = xj_cpage_find(a >> 12);
+		if (!c || xj_blocks_at(a, 64, false))
+			continue;
+		unsigned k = a >> 6 & 63;
+		if (k < 32)
+			c->lo &= ~(1u << k);
+		else
+			c->hi &= ~(1u << (k - 32));
+	}
+	xj_gen++;       /* (a block running now may be one: xj_interp_c leaves it) */
+	return true;
+}
+
+/* a write hit translated code: the blocks there go (true; false: only a
+ * piece with code in it, next to the code) */
 static bool xj_note_write(uword lin, uword len)
 {
-	if (!xj_used || !xj_code_hit(lin, len))
+	if (!xj_used || !xj_code_hit(lin, len) || !xj_kill_range(lin, len))
 		return false;
 	xj_stat_inval++;
-	xj_flush();
 	return true;
 }
 
@@ -387,7 +469,7 @@ static void XJ_FUNC(xj_slow_st)(CPUI386 *cpu, uint32_t lin, uint32_t gs, uint32_
 	/* into translated code: the instruction is cpu_exec1's, from its
 	 * start (nothing stored yet), and the cache goes (xj_exec, once it has
 	 * found the instruction) */
-	if (xj_used && xj_code_hit(lin, size)) {
+	if (xj_used && xj_code_hit(lin, size) && xj_kill_range(lin, size)) {
 		xj_stat_smc++;
 		cpu->xj_flag = XF_SMC;
 		return;
@@ -852,6 +934,17 @@ static struct xj_blk *xj_translate(CPUI386 *cpu, uint32_t lin, uint32_t csbase, 
 	struct xj_blk *bk = &xj_blks[xj_nblks];
 	*bk = (struct xj_blk){ lin, csbase, (uint16_t)(xj_free - xj_code), 0, mode, 0, 0,
 			       (uint8_t)((xj_free - xj_code) >> 16) };
+	/* code written over again and again (DOS Doom's drawers patch their
+	 * own instructions): an empty block, the interpreter's from now on */
+	{
+		unsigned dead = 0;
+		for (unsigned i = xj_hash[xj_hashof(lin)]; i; i = xj_blks[i].hnext)
+			dead += xj_blks[i].lin == lin && xj_blks[i].csbase == csbase && xj_blks[i].mode == XJ_DEAD;
+		if (dead >= XJ_SMC_MAX) {
+			xj_stat_nosmc++;
+			goto done;
+		}
+	}
 	const bool code32 = mode & 1;
 	const uint32_t ipmask = code32 ? 0xffffffffu : 0xffff;
 	uint32_t eip0 = lin - csbase;
@@ -965,6 +1058,12 @@ static struct xj_blk *xj_translate(CPUI386 *cpu, uint32_t lin, uint32_t csbase, 
 	if (!xj_code_mark(cpu, lin, bytes)) {
 		xj_flush();
 		return NULL;
+	}
+	{
+		struct xj_cpage *c = xj_cpage_find(lin >> 12);
+		xj_blen[xj_nblks] = bytes;
+		xj_pnext[xj_nblks] = c->head;
+		c->head = xj_nblks;
 	}
 	xj_used = true;
 done:
@@ -1224,6 +1323,11 @@ static int XJ_FUNC(xj_go)(CPUI386 *cpu, uint16_t *code, int *left)
 			int i = xj_where(r - 1, &at);
 			if (i < 0) {
 				printf("xjit: lost at %p\n", (const void *)r);
+#ifdef XJ_DEBUG_LOST
+				printf("  flag %lu block %08lx entry %p ninsn %u ehw %u mode %u nblks %u\n",
+				       (unsigned long)flag, (unsigned long)at->lin, (void *)xj_entry(at), at->ninsn, at->ehw,
+				       at->mode, xj_nblks);
+#endif
 				return -1;
 			}
 			uint32_t eip = at->lin - at->csbase;
@@ -1242,9 +1346,8 @@ static int XJ_FUNC(xj_go)(CPUI386 *cpu, uint16_t *code, int *left)
 			cpu->ip = eip;
 			if (flag == XF_MFAULT)
 				return -1;
-			/* (into translated code: the interpreter does it) */
-			xj_stat_inval++;
-			xj_flush();
+			/* (into translated code: those blocks went (xj_slow_st); the
+			 * interpreter does it) */
 			return 0;
 		}
 		*left -= ran;
@@ -1259,7 +1362,9 @@ static int XJ_FUNC(xj_go)(CPUI386 *cpu, uint16_t *code, int *left)
 		uint32_t csbase = cpu->seg[SEG_CS].base, lin = csbase + cpu->next_ip;
 		uint16_t mode = xj_mode(cpu);
 		struct xj_blk *to = xj_find(lin, csbase, mode);
-		if (!to || !to->ninsn) {
+		if (to && !to->ninsn)
+			return 0;       /* (the interpreter's: xj_translate said so) */
+		if (!to) {
 			/* (not translated: its heat, as at fcore's branches) */
 			if (!fc_heat_run(lin))
 				return 0;

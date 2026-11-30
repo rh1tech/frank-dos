@@ -951,7 +951,6 @@ static void __time_critical_func(dma_handler_HDMI)(void) {
     if (line == TOTAL_LINES - 4 && vga_state) {
         const uint8_t *cr = vga_state->cr;
         frame_vram_offset = (uint16_t)((cr[0x0c] << 8) | cr[0x0d]);
-        gfx_fetch_hint((uint32_t)frame_vram_offset << 2);   /* (its first line, if in PSRAM) */
         frame_pixel_panning = vga_state->ar[0x13] & 0x07;
         int lc = (int)cr[0x18]
                | (((int)cr[0x07] & 0x10) << 4)
@@ -1281,7 +1280,6 @@ void graphics_init_hdmi(void) {
     channel_config_set_dreq(&d, pio_get_dreq(pio_video, sm_conv, false));
     dma_channel_configure(dma_conv_ctrl, &d, &dma_hw->ch[dma_conv].read_addr, &pio_video->rxf[sm_conv], 1, false);
 
-    gfx_fetch_init();   /* (lines in PSRAM: gfx_mem.h) */
     prepare_line(0, 0);
     prepare_line(1, 1);
 

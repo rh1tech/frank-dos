@@ -1660,8 +1660,8 @@ static void console_cmd(char *line) {
         xj_stat_blocks = xj_stat_flushes = xj_stat_interp = xj_stat_inval = xj_stat_enter = 0;
         xj_stat_link = xj_stat_smc = xj_stat_slow = xj_stat_ind = 0;
         fc_stat_jit = fc_stat_jinsn = fc_stat_rare = fc_stat_slow = 0;
-        extern uint32_t xj_stat_halves;
-        xj_stat_halves = 0;
+        extern uint32_t xj_stat_kill, xj_stat_nosmc;
+        xj_stat_kill = xj_stat_nosmc = 0;
         printf("xjzero\n");
     }
 #endif
@@ -1676,11 +1676,11 @@ static void console_cmd(char *line) {
 #if FCORE_ENABLE
         extern uint32_t fc_stat_jit, fc_stat_jinsn, fc_stat_rare, fc_stat_slow;
         extern uint8_t fc_hot_runs;
-        extern uint32_t xj_stat_halves;
-        printf("fcore: jit entries %lu, %lu insns translated, rare %lu, slow %lu, hot at %u runs; cycle %lu; halves emptied %lu\n",
+        extern uint32_t xj_stat_kill, xj_stat_nosmc;
+        printf("fcore: jit entries %lu, %lu insns translated, rare %lu, slow %lu, hot at %u runs; cycle %lu; blocks killed by writes %lu, left to the interpreter %lu\n",
                (unsigned long)fc_stat_jit, (unsigned long)fc_stat_jinsn, (unsigned long)fc_stat_rare,
                (unsigned long)fc_stat_slow, fc_hot_runs, pc ? (unsigned long)pc->cpu->cycle : 0ul,
-               (unsigned long)xj_stat_halves);
+               (unsigned long)xj_stat_kill, (unsigned long)xj_stat_nosmc);
         /* (diagnostic builds: what cpu_exec1 ran, by opcode, 0F xx at 1xx) */
 #if defined(FC_RAREOPS) || defined(XJ_IOPS)
         for (int w = 0; w < 2; w++) {
