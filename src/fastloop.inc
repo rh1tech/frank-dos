@@ -116,7 +116,7 @@ static inline __attribute__((always_inline)) u8 *fx_r8(CPUI386 *cpu, int r)
 	case 1: case 4: case 6: \
 		cpu->cc.dst = sext ## BIT(OPN == 1 ? _x | _y : OPN == 4 ? _x & _y : _x ^ _y); \
 		cpu->cc.op = OPN == 1 ? CC_OR : OPN == 4 ? CC_AND : CC_XOR; \
-		cpu->cc.mask = CF | PF | ZF | SF | OF; \
+		cpu->cc.mask = CF | PF | AF | ZF | SF | OF; \
 		break; \
 	default: { \
 		int _cf = fx_CF(cpu); \
@@ -300,7 +300,7 @@ static inline bool fx_mode(CPUI386 *cpu)
 	} else if (OP == 1 || OP == 4 || OP == 6) { \
 		cpu->cc.dst = OP == 1 ? _x | _y : OP == 4 ? _x & _y : _x ^ _y; \
 		cpu->cc.op = OP == 1 ? CC_OR : OP == 4 ? CC_AND : CC_XOR; \
-		cpu->cc.mask = CF | PF | ZF | SF | OF; \
+		cpu->cc.mask = CF | PF | AF | ZF | SF | OF; \
 	} else { \
 		int _cf = fx_CF(cpu); \
 		cpu->cc.src1 = _x; \
@@ -878,7 +878,7 @@ op_test_b: {
 	FX_E(ep, R8P, 1, 0);
 	cpu->cc.dst = sext8(*ep & *rp);
 	cpu->cc.op = CC_AND;
-	cpu->cc.mask = CF | PF | ZF | SF | OF;
+	cpu->cc.mask = CF | PF | AF | ZF | SF | OF;
 	NEXT;
 }
 op_test_d: {
@@ -887,7 +887,7 @@ op_test_d: {
 	FX_E(ep, R32P, 4, 0);
 	cpu->cc.dst = *(u32u *)ep & *rp;
 	cpu->cc.op = CC_AND;
-	cpu->cc.mask = CF | PF | ZF | SF | OF;
+	cpu->cc.mask = CF | PF | AF | ZF | SF | OF;
 	NEXT;
 }
 op_xchg_b: {
@@ -976,13 +976,13 @@ op_moffs: {
 op_test_al:
 	cpu->cc.dst = sext8(cpu->gprx[0].r8[0] & *p++);
 	cpu->cc.op = CC_AND;
-	cpu->cc.mask = CF | PF | ZF | SF | OF;
+	cpu->cc.mask = CF | PF | AF | ZF | SF | OF;
 	NEXT;
 op_test_eax:
 	cpu->cc.dst = REGi(0) & *(u32u *)p;
 	p += 4;
 	cpu->cc.op = CC_AND;
-	cpu->cc.mask = CF | PF | ZF | SF | OF;
+	cpu->cc.mask = CF | PF | AF | ZF | SF | OF;
 	NEXT;
 op_mov_r8i:
 	*R8P(b & 7) = *p++;
@@ -1017,7 +1017,7 @@ op_shift: {
 			cpu->cc.dst2 = ((sword)x >> (y - 1)) & 1;
 			cpu->cc.op = CC_SAR;
 		}
-		cpu->cc.mask = CF | PF | ZF | SF | OF;
+		cpu->cc.mask = CF | PF | AF | ZF | SF | OF;
 		*(u32u *)ep = cpu->cc.dst;
 	}
 	NEXT;
@@ -1108,7 +1108,7 @@ op_grp3: {
 		if (op == 0) {
 			cpu->cc.dst = sext8(*ep & *p++);
 			cpu->cc.op = CC_AND;
-			cpu->cc.mask = CF | PF | ZF | SF | OF;
+			cpu->cc.mask = CF | PF | AF | ZF | SF | OF;
 		} else if (op == 2)
 			*ep = ~*ep;
 		else {
@@ -1124,7 +1124,7 @@ op_grp3: {
 			cpu->cc.dst = *(u32u *)ep & *(u32u *)p;
 			p += 4;
 			cpu->cc.op = CC_AND;
-			cpu->cc.mask = CF | PF | ZF | SF | OF;
+			cpu->cc.mask = CF | PF | AF | ZF | SF | OF;
 		} else if (op == 2)
 			*(u32u *)ep = ~*(u32u *)ep;
 		else {
@@ -1343,7 +1343,7 @@ w_shift: {              /* c1 d1 d3: SHL SHR SAR Ew by imm8 / 1 / CL, as i386.c'
 			cpu->cc.dst2 = (sx >> (y - 1)) & 1;
 			cpu->cc.op = CC_SAR;
 		}
-		cpu->cc.mask = CF | PF | ZF | SF | OF;
+		cpu->cc.mask = CF | PF | AF | ZF | SF | OF;
 		*(u16u *)ep = (u16)cpu->cc.dst;
 	}
 	NEXT;
@@ -1392,14 +1392,14 @@ w_test: {
 	FX_E(ep, R16P, 2, 0);
 	cpu->cc.dst = sext16(*(u16u *)ep & *rp);
 	cpu->cc.op = CC_AND;
-	cpu->cc.mask = CF | PF | ZF | SF | OF;
+	cpu->cc.mask = CF | PF | AF | ZF | SF | OF;
 	NEXT;
 }
 w_test_ax:
 	cpu->cc.dst = sext16(cpu->gprx[0].r16 & *(u16u *)p);
 	p += 2;
 	cpu->cc.op = CC_AND;
-	cpu->cc.mask = CF | PF | ZF | SF | OF;
+	cpu->cc.mask = CF | PF | AF | ZF | SF | OF;
 	NEXT;
 w_mov_89: {
 	u8 *ep;

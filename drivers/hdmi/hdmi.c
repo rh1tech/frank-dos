@@ -51,8 +51,9 @@ extern int current_mode;  // Default text mode
 #define SCREEN_WIDTH (320)
 #define SCREEN_HEIGHT (240)
 
-#define GFX_BUFFER_SIZE (256 * 1024)
-extern uint8_t gfx_buffer[GFX_BUFFER_SIZE];
+#include "gfx_mem.h"
+/* (a line's bytes that cross into GFX_SPLIT's PSRAM part, copied: gfx_run) */
+static uint32_t gfx_line_tmp[96];
 extern uint8_t text_buffer_sram[80 * 25 * 2];
 extern int text_cols;
 // Stride in *character cells* (uint32_t per cell in gfx_buffer text layout).
@@ -152,6 +153,9 @@ static uint dma_ctrl, dma_line, dma_conv_ctrl, dma_conv;
 volatile uint32_t hdmi_frame_count;
 volatile uint32_t hdmi_irq_max_us;
 volatile uint32_t hdmi_underruns; /* frames in which the output machine starved */
+volatile uint32_t hdmi_overruns;  /* lines whose IRQ took longer than a line (the next ones repeat a row) */
+static uint32_t skip_rows;        /* rows still to repeat instead of rendering */
+#define HDMI_LINE_US 28           /* (a line is 31.8 us at 640x480@60) */
 volatile uint32_t hdmi_resyncs;   /* restarts after the output stopped (hdmi_watchdog) */
 
 /* serialized lane symbols (see ser_lane): TERC4 by nibble, a lane each */
@@ -277,8 +281,9 @@ static void __time_critical_func(render_text_line)(uint32_t line, uint8_t *outpu
 
     if (char_row < 25) {
         // Use snapped start address for the frame (prevents mid-frame tearing).
-        const uint32_t *base = (const uint32_t *)(gfx_buffer + ((uint32_t)frame_vram_offset << 2));
-        const uint32_t *text_row = base + (char_row * (uint32_t)text_stride_cells);
+        const uint32_t *text_row = (const uint32_t *)gfx_run(((uint32_t)frame_vram_offset << 2) +
+                                                            char_row * (uint32_t)text_stride_cells * 4u,
+                                                            (uint32_t)cols * 4u, (uint8_t *)gfx_line_tmp);
 
         for (int col = 0; col < cols; col++) {
             uint16_t cell = text_row[col];
@@ -349,7 +354,7 @@ static void __time_critical_func(render_gfx_line_from_sram)(uint32_t line, uint8
         }
         offset &= 0xFFFF;
         // chain4: pixels are stored linearly, addr IS the byte offset
-        const uint8_t *src = gfx_buffer + (offset << 2);
+        const uint8_t *src = gfx_run(offset << 2, SCREEN_WIDTH, (uint8_t *)gfx_line_tmp);
         for (int i = 0; i < SCREEN_WIDTH; ++i) {
             ob( *src++ );
         }
@@ -380,7 +385,7 @@ static void __time_critical_func(render_gfx_line_vga_planar256)(uint32_t line, u
     }
     base &= 0xFFFF;
     // base is in dwords; gfx_buffer is bytes, so byte offset = base * 4
-    const uint8_t *src = gfx_buffer + (base << 2);
+    const uint8_t *src = gfx_run(base << 2, SCREEN_WIDTH, (uint8_t *)gfx_line_tmp);
     for (int i = 0; i < SCREEN_WIDTH; ++i) {
         ob( *src++ );
     }
@@ -571,7 +576,7 @@ static void __time_critical_func(render_gfx_line_ega320)(uint32_t line, uint8_t 
 
     offset &= 0xFFFF;
 
-    register const uint32_t *src32 = (const uint32_t *)(gfx_buffer + (offset << 2));
+    register const uint32_t *src32 = (const uint32_t *)gfx_run(offset << 2, 81 * 4, (uint8_t *)gfx_line_tmp);
     register int panning = frame_pixel_panning;
     register uint8_t shift1 = panning << 2;
     register uint8_t shift2 = 32 - shift1;
@@ -637,7 +642,7 @@ static void __time_critical_func(render_gfx_line_ega640)(uint32_t line, uint8_t 
 
     offset &= 0xFFFF;
 
-    register const uint32_t *src32 = (const uint32_t *)(gfx_buffer + (offset << 2));
+    register const uint32_t *src32 = (const uint32_t *)gfx_run(offset << 2, 81 * 4, (uint8_t *)gfx_line_tmp);
     register int panning = frame_pixel_panning;
     register uint8_t shift1 = panning << 2;
     register uint8_t shift2 = 32 - shift1;
@@ -888,7 +893,14 @@ static void __time_critical_func(prepare_line)(uint32_t line, uint32_t slot) {
     }
     if (!blank) {
         uint16_t *row = rows[line % 3];
-        render_row(line, row);
+        if (skip_rows) {
+            /* (behind: the previous line's row, which is still whole; core 1
+             * gets back to its loop, and its watchdog, instead of rendering
+             * late line after line) */
+            skip_rows--;
+            row = rows[(line + 2) % 3];
+        } else
+            render_row(line, row);
         set_block(&b[2], rest_active, 54, ctrl_irq);
         set_block(&b[3], row, ROW_PIXELS, ctrl_quiet);
     } else {
@@ -939,6 +951,7 @@ static void __time_critical_func(dma_handler_HDMI)(void) {
     if (line == TOTAL_LINES - 4 && vga_state) {
         const uint8_t *cr = vga_state->cr;
         frame_vram_offset = (uint16_t)((cr[0x0c] << 8) | cr[0x0d]);
+        gfx_fetch_hint((uint32_t)frame_vram_offset << 2);   /* (its first line, if in PSRAM) */
         frame_pixel_panning = vga_state->ar[0x13] & 0x07;
         int lc = (int)cr[0x18]
                | (((int)cr[0x07] & 0x10) << 4)
@@ -951,6 +964,10 @@ static void __time_critical_func(dma_handler_HDMI)(void) {
     slot ^= 1;
     uint32_t dt = timer_hw->timerawl - t0;
     if (dt > hdmi_irq_max_us) hdmi_irq_max_us = dt;
+    if (dt > HDMI_LINE_US) {
+        hdmi_overruns++;
+        skip_rows = 2;
+    }
 }
 
 
@@ -1264,6 +1281,7 @@ void graphics_init_hdmi(void) {
     channel_config_set_dreq(&d, pio_get_dreq(pio_video, sm_conv, false));
     dma_channel_configure(dma_conv_ctrl, &d, &dma_hw->ch[dma_conv].read_addr, &pio_video->rxf[sm_conv], 1, false);
 
+    gfx_fetch_init();   /* (lines in PSRAM: gfx_mem.h) */
     prepare_line(0, 0);
     prepare_line(1, 1);
 

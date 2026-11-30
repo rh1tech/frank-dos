@@ -261,6 +261,8 @@ SECTIONS
         .ovl_fx16 { KEEP(*(.ovl_fx16*)) . = ALIGN(4); }
         /* frank-dos: the fourth, fastblock16.inc's block engine (jit=3) */
         .ovl_fb { KEEP(*(.ovl_fb*)) . = ALIGN(4); }
+        /* frank-dos: the fifth, src/xjit's translator and its code cache (jit=4) */
+        .ovl_xj { KEEP(*(.ovl_xj*)) KEEP(*(.ovl_fc*)) . = ALIGN(4); }
     } > RAM AT> FLASH_HI
     PROVIDE(__ovl_vma = ADDR(.ovl_classic));
     PROVIDE(__ovl_classic_lma = LOADADDR(.ovl_classic));
@@ -272,6 +274,8 @@ SECTIONS
     PROVIDE(__ovl_fx16_size = SIZEOF(.ovl_fx16));
     PROVIDE(__ovl_fb_lma = LOADADDR(.ovl_fb));
     PROVIDE(__ovl_fb_size = SIZEOF(.ovl_fb));
+    PROVIDE(__ovl_xj_lma = LOADADDR(.ovl_xj));
+    PROVIDE(__ovl_xj_size = SIZEOF(.ovl_xj));
 
     .tbss (NOLOAD) : {
         . = ALIGN(4);

@@ -54,7 +54,7 @@
 	.equ CC_OR, 27
 	.equ CC_XOR, 28
 	.equ M_ALL, 0x8d5
-	.equ M_LOGIC, 0x8c5
+	.equ M_LOGIC, 0x8d5	/* (AF too: 0 after a logical op, as the shifts and i386.c have it) */
 	.equ M_INCDEC, 0x8d4
 	.equ CF, 0x01
 	.equ ZF, 0x40

@@ -23,14 +23,14 @@ FZMODE=${FZMODE:-0}
 export FZMODE
 mkdir -p "$OUT/guest" "$OUT/ref"
 CFLAGS_CORE="${CFLAGS_CORE:--O2 -w}"
-CORE_FILES="i386.c i386.h fpu.c fpu.h fastloop.inc fastloop16.inc fastblock16.inc fastloop_m33.S i386ins.def simd.inc remote_mem.h codeprofile.h bbprofile.h cpu_port.h exec1.inc exec1_cold.h jit16.inc jit16.h"
+CORE_FILES="i386.c i386.h fpu.c fpu.h fastloop.inc fastloop16.inc fastblock16.inc fastloop_m33.S i386ins.def simd.inc remote_mem.h codeprofile.h bbprofile.h cpu_port.h exec1.inc exec1_cold.h jit16.inc jit16.h hotmap.h xjit/xjit.inc xjit/xj_emit.h xjit/xj_decode.h xjit/xj_gen.inc fcore/fcore.inc fcore/fcore_fast16.inc fcore/fcore_fast16_tab.inc"
 
 # the reference core, from git; CPUBENCH_REF=worktree: src/ as it is, so a
 # build option (CUR_FLAGS) is checked against the same tree without it
 if [ "$REF" = worktree ]; then
 	rm -rf "$OUT/ref/src" "$OUT/ref/.sha"
 	mkdir -p "$OUT/ref/src"
-	for f in $CORE_FILES; do [ -f "src/$f" ] && cp "src/$f" "$OUT/ref/src/$f"; done
+	for f in $CORE_FILES; do [ -f "src/$f" ] && mkdir -p "$(dirname "$OUT/ref/src/$f")" && cp "src/$f" "$OUT/ref/src/$f"; done
 	REFSHA=worktree
 	echo worktree > "$OUT/ref/.sha"
 else
@@ -39,7 +39,7 @@ fi
 if [ ! -f "$OUT/ref/.sha" ] || [ "$(cat "$OUT/ref/.sha")" != "$REFSHA" ]; then
 	rm -rf "$OUT/ref/src"
 	mkdir -p "$OUT/ref/src"
-	for f in $CORE_FILES; do git show "$REF:src/$f" > "$OUT/ref/src/$f" 2>/dev/null || true; done
+	for f in $CORE_FILES; do mkdir -p "$(dirname "$OUT/ref/src/$f")"; git show "$REF:src/$f" > "$OUT/ref/src/$f" 2>/dev/null || true; done
 	# (a host build of a reference older than cpu_port.h's host branch)
 	cp src/cpu_port.h "$OUT/ref/src/cpu_port.h"
 	echo "$REFSHA" > "$OUT/ref/.sha"

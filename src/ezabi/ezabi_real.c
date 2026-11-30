@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include "pico/time.h"
 #include "hle/hle.h"
+#include "gfx_mem.h"
 typedef void (*tsr_callback_t)(void);   /* (apps/api/tsr_callback.h: the applications' side) */
 
 void bios_intcall(CPUI386 *cpu, uint8_t intnum, const char *owner);   /* fdos/dosrt.c */
@@ -51,8 +52,12 @@ void ezabi_real_pc_flags(int *pcspk, int *adlib, int *sb16, int *tandy, int *cov
 
 uint8_t *ezabi_video_buffer(uint32_t *size)
 {
-	if (size)
+	if (size)               /* (GFX_SPLIT: the SRAM part, gfx_mem.h) */
+#if GFX_SPLIT
+		*size = GFX_LO_BYTES;
+#else
 		*size = (uint32_t)hle_pc->vga_mem_size;
+#endif
 	return (uint8_t *)hle_pc->vga_mem;
 }
 

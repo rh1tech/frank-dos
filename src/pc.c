@@ -1,4 +1,5 @@
 #include "pc.h"
+#include "gfx_mem.h"
 #include "guest_mem.h"
 #include "bulk_bounce.h"
 #include "ide.h"
@@ -897,7 +898,7 @@ u8 iomem_read8(void *iomem, uword addr)
 	if (addr >= vga_addr2) {
 		addr -= vga_addr2;
 		if (addr < pc->vga_mem_size)
-			return pc->vga_mem[addr];
+			return *gfx_at(addr);
 		else
 			return 0;
 	}
@@ -911,7 +912,7 @@ void iomem_write8(void *iomem, uword addr, u8 val)
 	if (addr >= vga_addr2) {
 		addr -= vga_addr2;
 		if (addr < pc->vga_mem_size)
-			pc->vga_mem[addr] = val;
+			*gfx_at(addr) = val;
 		return;
 	}
 	vga_mem_write(pc->vga, addr - 0xa0000, val);
@@ -930,8 +931,10 @@ static void iomem_write16(void *iomem, uword addr, u16 val)
 	uword vga_addr2 = pc->pci_vga_ram_addr;
 	if (addr >= vga_addr2) {
 		addr -= vga_addr2;
-		if (addr + 1 < pc->vga_mem_size)
-			*(uint16_t *)&(pc->vga_mem[addr]) = val;
+		if (addr + 1 < pc->vga_mem_size) {
+			*gfx_at(addr) = val;
+			*gfx_at(addr + 1) = val >> 8;
+		}
 		return;
 	}
 	vga_mem_write16(pc->vga, addr - 0xa0000, val);
@@ -952,7 +955,8 @@ static void iomem_write32(void *iomem, uword addr, u32 val)
 		uword vga_addr2 = pc->pci_vga_ram_addr;
 		addr -= vga_addr2;
 		if (addr + 3 < pc->vga_mem_size)
-			*(uint32_t *)&(pc->vga_mem[addr]) = val;
+			for (int i = 0; i < 4; i++)
+				*gfx_at(addr + i) = val >> (8 * i);
 		return;
 	}
 	vga_mem_write32(pc->vga, addr - 0xa0000, val);
@@ -966,8 +970,8 @@ static bool iomem_write_string(void *iomem, uword addr, uint8_t *buf, int len)
 	if (addr >= vga_addr2) {
 		uword vga_addr2 = pc->pci_vga_ram_addr;
 		addr -= vga_addr2;
-		if (addr + len < pc->vga_mem_size) {
-			memcpy(pc->vga_mem + addr, buf, len);
+		if (addr + len < pc->vga_mem_size && GFX_ONE_PIECE(addr, (uword)len)) {
+			memcpy(gfx_at(addr), buf, len);
 			return true;
 		}
 		return false;
@@ -981,7 +985,6 @@ static void pc_reset_request(void *p)
 	pc->reset_request = 1;
 }
 
-extern uint8_t gfx_buffer[256ul << 10];
 
 static CMOS *_pc_cmos_for_floppy = NULL;
 static void cmos_floppy_update(uint8_t ta, uint8_t tb) {
@@ -1159,8 +1162,13 @@ PC *pc_new(SimpleFBDrawFunc *redraw, void (*poll)(void *), void *redraw_data,
 	 * dropped.  Old SD-card configs with vga_mem=128K would otherwise leave
 	 * the third page zeroed (black) due to the size check in vga_mem_write. */
 	pc->vga_mem_size = 256u << 10;   /* fixed: gfx_buffer is always 256 KB */
-	pc->vga_mem = gfx_buffer;
+	pc->vga_mem = (char *)gfx_buffer;
+#if GFX_SPLIT
+	memset(gfx_buffer, 0, GFX_LO_BYTES);
+	memset(gfx_hi, 0, GFX_HI_BYTES);
+#else
 	memset(pc->vga_mem, 0, pc->vga_mem_size);
+#endif
 	pc->vga = vga_init(pc->vga_mem, pc->vga_mem_size,
 			   fb, conf->width, conf->height);
 	vga_set_force_8dm(pc->vga, conf->vga_force_8dm);

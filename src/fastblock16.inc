@@ -871,7 +871,7 @@ fb_test_mb: {
 	FX_MEM(ep, FB_LA(x), 1, 0);
 	cpu->cc.dst = sext8(*ep & *fx_r8(cpu, FB_REGF(x)));
 	cpu->cc.op = CC_AND;
-	cpu->cc.mask = CF | PF | ZF | SF | OF;
+	cpu->cc.mask = CF | PF | AF | ZF | SF | OF;
 	FB_NEXT;
 }
 fb_test_mw: {
@@ -879,35 +879,35 @@ fb_test_mw: {
 	FX_MEM(ep, FB_LA(x), 2, 0);
 	cpu->cc.dst = sext16(*(u16u *)ep & *R16P(FB_REGF(x)));
 	cpu->cc.op = CC_AND;
-	cpu->cc.mask = CF | PF | ZF | SF | OF;
+	cpu->cc.mask = CF | PF | AF | ZF | SF | OF;
 	FB_NEXT;
 }
 fb_test_rb: {
 	u32 x = op->x;
 	cpu->cc.dst = sext8(*fx_r8(cpu, x & 7) & *fx_r8(cpu, (x >> 3) & 7));
 	cpu->cc.op = CC_AND;
-	cpu->cc.mask = CF | PF | ZF | SF | OF;
+	cpu->cc.mask = CF | PF | AF | ZF | SF | OF;
 	FB_NEXT;
 }
 fb_test_rw: {
 	u32 x = op->x;
 	cpu->cc.dst = sext16(*R16P(x & 7) & *R16P((x >> 3) & 7));
 	cpu->cc.op = CC_AND;
-	cpu->cc.mask = CF | PF | ZF | SF | OF;
+	cpu->cc.mask = CF | PF | AF | ZF | SF | OF;
 	FB_NEXT;
 }
 fb_test_ib: {
 	u32 x = op->x;
 	cpu->cc.dst = sext8(*fx_r8(cpu, x & 7) & (u8)(x >> 16));
 	cpu->cc.op = CC_AND;
-	cpu->cc.mask = CF | PF | ZF | SF | OF;
+	cpu->cc.mask = CF | PF | AF | ZF | SF | OF;
 	FB_NEXT;
 }
 fb_test_iw: {
 	u32 x = op->x;
 	cpu->cc.dst = sext16(*R16P(x & 7) & (u16)(x >> 16));
 	cpu->cc.op = CC_AND;
-	cpu->cc.mask = CF | PF | ZF | SF | OF;
+	cpu->cc.mask = CF | PF | AF | ZF | SF | OF;
 	FB_NEXT;
 }
 fb_test_mib: {
@@ -915,7 +915,7 @@ fb_test_mib: {
 	FX_MEM(ep, FB_LA(x), 1, 0);
 	cpu->cc.dst = sext8(*ep & (u8)op[1].x);
 	cpu->cc.op = CC_AND;
-	cpu->cc.mask = CF | PF | ZF | SF | OF;
+	cpu->cc.mask = CF | PF | AF | ZF | SF | OF;
 	op++;
 	FB_NEXT;
 }
@@ -924,7 +924,7 @@ fb_test_miw: {
 	FX_MEM(ep, FB_LA(x), 2, 0);
 	cpu->cc.dst = sext16(*(u16u *)ep & (u16)op[1].x);
 	cpu->cc.op = CC_AND;
-	cpu->cc.mask = CF | PF | ZF | SF | OF;
+	cpu->cc.mask = CF | PF | AF | ZF | SF | OF;
 	op++;
 	FB_NEXT;
 }
@@ -1161,7 +1161,7 @@ fb_shift: {
 			cpu->cc.dst2 = (sxv >> (y - 1)) & 1;
 			cpu->cc.op = CC_SAR;
 		}
-		cpu->cc.mask = CF | PF | ZF | SF | OF;
+		cpu->cc.mask = CF | PF | AF | ZF | SF | OF;
 		if (word)
 			*(u16u *)ep = cpu->cc.dst;
 		else

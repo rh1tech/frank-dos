@@ -73,6 +73,13 @@ static bool fb_used;
 static inline bool fb_page_marked(uword page);
 static void fb_note_write(uword lin, uword len);
 #endif
+#if XJIT_ENABLE
+/* (src/xjit's: its pages with translated code, and the stores into it) */
+static bool xj_used;
+static inline bool xj_page_marked(uword page);
+static bool xj_note_write(uword lin, uword len);
+static void xj_flush(void);
+#endif
 
 static inline bool jit_page_marked(uword page)
 {
@@ -80,6 +87,10 @@ static inline bool jit_page_marked(uword page)
 		return true;
 #if FB16_ENABLE
 	if (fb_used && fb_page_marked(page))
+		return true;
+#endif
+#if XJIT_ENABLE
+	if (xj_used && xj_page_marked(page))
 		return true;
 #endif
 	return page < XH_PAGES && (xh_pages[page >> 5] >> (page & 31) & 1);
@@ -113,6 +124,9 @@ static void __attribute__((noinline)) jit_inval(uword lin, uword len)
 #if FB16_ENABLE
 	fb_note_write(lin, len);
 #endif
+#if XJIT_ENABLE
+	xj_note_write(lin, len);
+#endif
 }
 
 /* (guest_mem.h, disk.c, netredirect.c, the kernel: memory written without the CPU) */
@@ -123,12 +137,19 @@ void jit_note_write(uint32_t addr, uint32_t len)
 #if FB16_ENABLE
 	fb_note_write(addr, len);
 #endif
+#if XJIT_ENABLE
+	xj_note_write(addr, len);
+#endif
 	if (xh_used)
 		xlat_note_host_write(addr, len);
 }
 
 static void jit_flush(void)
 {
+#if XJIT_ENABLE
+	if (xj_used)
+		xj_flush();
+#endif
 	if (!xh_used)
 		return;
 	xlat_flush();

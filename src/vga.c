@@ -28,6 +28,15 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include "gfx_mem.h"
+/* frank-dos: VGA memory by its offset (GFX_SPLIT: its top 64 KB in PSRAM,
+ * gfx_mem.h); a store of n bytes that crosses into it goes byte by byte */
+#if GFX_SPLIT
+#define VRAM(s, a) gfx_at(a)
+#else
+#define VRAM(s, a) (&(s)->vga_ram[a])
+#endif
+#define VRAM_ONE_PIECE(a, n) GFX_ONE_PIECE(a, n)
 #include <string.h>
 #include <inttypes.h>
 #include <assert.h>
@@ -1484,7 +1493,14 @@ void vbe_write(VGAState *s, uint32_t offset, uint32_t val)
                 /* bounded: a mode larger than the VRAM (640x480x8 is
                  * 300 KB of 256) would clear what follows it */
                 uint32_t n = (uint32_t)s->vbe_regs[VBE_DISPI_INDEX_YRES] * s->vbe_line_offset;
-                memset(s->vga_ram, 0, n < (uint32_t)s->vga_ram_size ? n : (uint32_t)s->vga_ram_size);
+                n = n < (uint32_t)s->vga_ram_size ? n : (uint32_t)s->vga_ram_size;
+#if GFX_SPLIT
+                memset(gfx_buffer, 0, n < GFX_LO_BYTES ? n : GFX_LO_BYTES);
+                if (n > GFX_LO_BYTES)
+                    memset(gfx_hi, 0, n - GFX_LO_BYTES);
+#else
+                memset(s->vga_ram, 0, n);
+#endif
             }
             break;
         case VBE_DISPI_INDEX_XRES:
@@ -1656,7 +1672,12 @@ void IRAM_ATTR vga_mem_write16(VGAState *s, uint32_t addr, uint16_t val16)
     plane = addr & 3;
     mask = (1 << plane);
     if ((s->sr[VGA_SEQ_PLANE_WRITE] & mask) && addr + 2 <= (uint32_t)s->vga_ram_size) {
-        * (uint16_t *) &(s->vga_ram[addr]) = val;
+        if (VRAM_ONE_PIECE(addr, 2))
+            * (uint16_t *) VRAM(s, addr) = val;
+        else {
+            *VRAM(s, addr) = val;
+            *VRAM(s, addr + 1) = val >> 8;
+        }
     }
 }
 
@@ -1704,7 +1725,11 @@ void IRAM_ATTR vga_mem_write32(VGAState *s, uint32_t addr, uint32_t val)
     plane = addr & 3;
     mask = (1 << plane);
     if ((s->sr[VGA_SEQ_PLANE_WRITE] & mask) && addr + 4 <= (uint32_t)s->vga_ram_size) {
-        * (uint32_t *) &(s->vga_ram[addr]) = val;
+        if (VRAM_ONE_PIECE(addr, 4))
+            * (uint32_t *) VRAM(s, addr) = val;
+        else
+            for (int i = 0; i < 4; i++)
+                *VRAM(s, addr + i) = val >> (8 * i);
     }
 }
 
@@ -1748,8 +1773,9 @@ bool IRAM_ATTR vga_mem_write_string(VGAState *s, uint32_t addr, uint8_t *buf, in
     mask = (1 << plane);
     /* past the VRAM's end (the last bank, a long rep movs): the byte path,
      * which wraps; a memcpy would run on into whatever follows gfx_buffer */
-    if ((s->sr[VGA_SEQ_PLANE_WRITE] & mask) && addr + (uint32_t)len <= (uint32_t)s->vga_ram_size) {
-        memcpy(s->vga_ram + addr, buf, len);
+    if ((s->sr[VGA_SEQ_PLANE_WRITE] & mask) && addr + (uint32_t)len <= (uint32_t)s->vga_ram_size &&
+        VRAM_ONE_PIECE(addr, (uint32_t)len)) {
+        memcpy(VRAM(s, addr), buf, len);
         return true;
     }
     return false;
@@ -1795,7 +1821,7 @@ void IRAM_ATTR vga_mem_write(VGAState *s, uint32_t addr, uint8_t val8)
         plane = addr & 3;
         mask = (1 << plane);
         if (s->sr[VGA_SEQ_PLANE_WRITE] & mask) {
-            s->vga_ram[addr] = val;
+            *VRAM(s, addr) = val;
 #ifdef DEBUG_VGA_MEM
             printf("vga: chain4: [0x" TARGET_FMT_plx "]\n", addr);
 #endif
@@ -1811,7 +1837,7 @@ void IRAM_ATTR vga_mem_write(VGAState *s, uint32_t addr, uint8_t val8)
             if (addr >= s->vga_ram_size) {
                 return;
             }
-            s->vga_ram[addr] = val;
+            *VRAM(s, addr) = val;
 #ifdef DEBUG_VGA_MEM
             printf("vga: odd/even: [0x" TARGET_FMT_plx "]\n", addr);
 #endif
@@ -1887,9 +1913,10 @@ void IRAM_ATTR vga_mem_write(VGAState *s, uint32_t addr, uint8_t val8)
         if (addr * sizeof(uint32_t) >= s->vga_ram_size) {
             return;
         }
-        ((uint32_t *)s->vga_ram)[addr] =
-            (((uint32_t *)s->vga_ram)[addr] & ~write_mask) |
-            (val & write_mask);
+        {
+            uint32_t *d = (uint32_t *)VRAM(s, addr * 4);
+            *d = (*d & ~write_mask) | (val & write_mask);
+        }
 #ifdef DEBUG_VGA_MEM
         printf("vga: latch: [0x" TARGET_FMT_plx "] mask=0x%08x val=0x%08x\n",
                addr * 4, write_mask, val);
@@ -1931,7 +1958,7 @@ uint8_t __not_in_flash_func(vga_mem_read)(VGAState *s, uint32_t addr)
     if (s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) {
         /* chain 4 mode : simplest access */
 //        assert(addr < s->vram_size);
-        ret = s->vga_ram[addr];
+        ret = *VRAM(s, addr);
     } else if (s->gr[VGA_GFX_MODE] & 0x10) {
         /* odd/even mode (aka text mode mapping) */
         plane = (s->gr[VGA_GFX_PLANE_READ] & 2) | (addr & 1);
@@ -1939,13 +1966,13 @@ uint8_t __not_in_flash_func(vga_mem_read)(VGAState *s, uint32_t addr)
         if (addr >= s->vga_ram_size) { // s->vram_size) {
             return 0xff;
         }
-        ret = s->vga_ram[addr];
+        ret = *VRAM(s, addr);
     } else {
         /* standard VGA latched access */
         if (addr * sizeof(uint32_t) >= s->vga_ram_size) {//s->vram_size) {
             return 0xff;
         }
-        s->latch = ((uint32_t *)s->vga_ram)[addr];
+        s->latch = *(uint32_t *)VRAM(s, addr * 4);
 
         if (!(s->gr[VGA_GFX_MODE] & 0x08)) {
             /* read mode 0 */
@@ -2338,8 +2365,8 @@ static void vga_initmode(VGAState *s)
 
     // clear screen
     for (int i = 0; i < s->vga_ram_size / 4; i++) {
-        s->vga_ram[i * 4] = 0x20;
-        s->vga_ram[i * 4 + 1] = 0x07;
+        *VRAM(s, i * 4) = 0x20;
+        *VRAM(s, i * 4 + 1) = 0x07;
     }
 
     // load font
@@ -2597,5 +2624,5 @@ const uint8_t * __time_critical_func(vga_get_font_ptr)(VGAState *s, uint8_t ch, 
     else
         slot = (((v >> 5) & 1) | ((v >> 1) & 6));   /* font B */
     /* Each slot is 8192 uint32_t words = 8192*4 bytes. Plane 2 byte = offset+2. */
-    return s->vga_ram + slot * 8192 * 4 + 2 + (uint32_t)ch * 32 * 4;
+    return VRAM(s, slot * 8192 * 4 + 2 + (uint32_t)ch * 32 * 4);
 }

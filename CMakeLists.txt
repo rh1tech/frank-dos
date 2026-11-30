@@ -295,6 +295,7 @@ add_library(video_driver
     drivers/vga/vga_hw.c
     drivers/vga/vga_osd.c
     drivers/vga/font8x16.c
+    drivers/vga/gfx_fetch.c
 )
 target_include_directories(video_driver PUBLIC drivers/vga drivers/hdmi src)
 target_compile_definitions(video_driver PRIVATE
@@ -619,6 +620,13 @@ if(CPU_JIT16 AND CPU_EXEC1_SRAM)
         # with the JIT and a cache that fills the rest of the same SRAM.
         pico_set_linker_script(${BUILD_NAME} ${CMAKE_CURRENT_LIST_DIR}/boards/memmap_nx_overlay.ld)
         target_compile_definitions(${BUILD_NAME} PRIVATE EXEC1_OVERLAY=1 JIT_CACHE_BYTES=49152)
+        # frank-dos: the VGA memory's top 64 KB in PSRAM (src/gfx_mem.h),
+        # its SRAM the CPU overlay's (the jit=4 code cache)
+        option(GFX_SPLIT "the VGA memory's top 64 KB in PSRAM, under the native arena" ON)
+        if(GFX_SPLIT)
+            target_compile_definitions(${BUILD_NAME} PRIVATE GFX_SPLIT=1)
+            target_compile_definitions(video_driver PRIVATE GFX_SPLIT=1)
+        endif()
         # frank-dos: the overlay's third variant (jit=2), the 16-bit fast
         # loop (src/fastloop16.inc) with a compact cpu_exec1
         if(CPU_FX16)
@@ -628,6 +636,14 @@ if(CPU_JIT16 AND CPU_EXEC1_SRAM)
             option(CPU_FB16 "the jit=3 variant: the 16-bit block engine" ON)
             if(CPU_FB16)
                 target_compile_definitions(${BUILD_NAME} PRIVATE FB16_ENABLE=1)
+            endif()
+            # frank-dos: the fifth variant (jit=4), the second core
+            # (src/fcore, compact) with the x86 -> Thumb-2 translator
+            # (src/xjit) on top, its code cache the rest of the SRAM
+            option(CPU_XJIT "the jit=4 variant: src/fcore with the x86 -> Thumb-2 translator (src/xjit)" ON)
+            if(CPU_XJIT)
+                target_compile_definitions(${BUILD_NAME} PRIVATE XJIT_ENABLE=1 FCORE_ENABLE=1 FC_SMALL=1
+                    XJ_CODE_BYTES=144384u XJ_HOT=16 XJ_IND=512u)
             endif()
         endif()
         # frank-dos: DnCraptor's x86 -> Thumb-2 translator (src/fdos/xlat,

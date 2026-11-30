@@ -17,6 +17,7 @@ static unsigned cpu_ip_ring_pos;
 #endif
 #include <unistd.h>
 #include <string.h>
+#include "hotmap.h"
 
 #ifdef BUILD_ESP32
 #include "esp_attr.h"
@@ -347,9 +348,12 @@ enum {
 	CC_AND, CC_OR, CC_XOR,
 };
 
-static int __not_in_flash_func( get_CF )(CPUI386 *cpu)
+/* CF of the lazy operation itself (get_OF's for MUL/IMUL: not whatever
+ * later instruction set CF since, as get_CF would give once CF has left
+ * the mask) */
+static int __not_in_flash_func( cc_CF )(CPUI386 *cpu)
 {
-	if (cpu->cc.mask & CF) {
+	{
 		switch(cpu->cc.op) {
 		case CC_ADC:
 			return cpu->cc.dst <= cpu->cc.src2;
@@ -392,10 +396,16 @@ static int __not_in_flash_func( get_CF )(CPUI386 *cpu)
 		case CC_XOR:
 			return 0;
 		}
-	} else {
-		return !!(cpu->flags & CF);
 	}
 	assert(false);
+	return 0;
+}
+
+static int __not_in_flash_func( get_CF )(CPUI386 *cpu)
+{
+	if (cpu->cc.mask & CF)
+		return cc_CF(cpu);
+	return !!(cpu->flags & CF);
 }
 
 const static u8 parity_tab[256] __not_in_flash("parity_tab") = {
@@ -504,7 +514,7 @@ static int IRAM_ATTR get_OF(CPUI386 *cpu)
 			return cpu->cc.dst == sext32(1u << 31);
 		case CC_IMUL8: case CC_IMUL16: case CC_IMUL32:
 		case CC_MUL8: case CC_MUL16: case CC_MUL32:
-			return get_CF(cpu);
+			return cc_CF(cpu);
 		case CC_SAR:
 			return 0;
 		case CC_SHL:
@@ -688,10 +698,15 @@ static inline bool __attribute__((always_inline)) plain_page(CPUI386 *cpu, uword
 #ifndef CPU_XLAT
 #define CPU_XLAT 0              /* frank-dos: DnCraptor's translator in the JIT's place (xlat_host.inc) */
 #endif
-#if JIT16
+#ifndef XJIT_ENABLE
+#define XJIT_ENABLE 0           /* frank-dos: src/xjit, the x86 -> Thumb-2 translator (jit=4) */
+#endif
+#if JIT16 || XJIT_ENABLE
 static inline bool jit_page_marked(uword page);
 static void jit_flush(void) __attribute__((unused));
 static void jit_inval(uword lin, uword len);
+#endif
+#if JIT16
 static int jit_enter(CPUI386 *cpu, int budget, bool add, bool *stop);
 #endif
 #if CPU_XLAT
@@ -707,7 +722,7 @@ static inline void tlb_tag_identity(CPUI386 *cpu, uword laddr)
 	ent->xaddr = 0;
 	ent->hbase = (uintptr_t)cpu->phys_mem;
 	ent->rtag = lpgno;
-#if JIT16
+#if JIT16 || XJIT_ENABLE
 	/* (a page with compiled code: stores take the slow way, to translate_laddr) */
 	ent->wtag = jit_page_marked(lpgno) ? (uword)-1 : lpgno;
 #else
@@ -821,7 +836,7 @@ static IRAM_ATTR_X1 bool translate_laddr(CPUI386 *cpu, OptAddr *res, int rwm, uw
 	} else {
 		res->res = plain_page(cpu, laddr) && (laddr & 0xfff) <= 0x1000u - size ? ADDR_OK1 : ADDR_IO;
 		res->addr1 = laddr;
-#if JIT16
+#if JIT16 || XJIT_ENABLE
 		/* a store into compiled code: the blocks go (jit16.inc) */
 		if ((rwm & 2) && (jit_page_marked(laddr >> 12) || jit_page_marked((laddr + size - 1) >> 12))) {
 #if CPU_XLAT
@@ -1596,7 +1611,9 @@ static inline void clear_segs(CPUI386 *cpu)
 		TRY(modsib(cpu, adsz16, mod, rm, &addr, &curr_seg)); \
 		TRY(fetch8(cpu, &imm8)); \
 		imm ## BIT = (s ## BIT) ((s8) imm8); \
-		if (BT) addr += imm ## BIT / BIT * (BIT / 8); \
+		/* (BT's immediate: the bit within the operand, the address as it is; \
+		 * only a register's bit number reaches past it) */ \
+		(void)(BT); \
 		TRY(translate ## BIT(cpu, &meml, rwm, curr_seg, addr)); \
 		INST ## SUFFIX(&meml, imm ## BIT, laddr ## BIT, saddr ## BIT, limm, 0) \
 	}
@@ -2037,7 +2054,7 @@ static inline void clear_segs(CPUI386 *cpu)
 #define LOP0_helper(NAME, BIT, OP, a, b, la, sa, lb, sb) \
 	cpu->cc.dst = sext ## BIT(la(a) OP lb(b)); \
 	cpu->cc.op = CC_ ## NAME; \
-	cpu->cc.mask = CF | PF | ZF | SF | OF;
+	cpu->cc.mask = CF | PF | AF | ZF | SF | OF;
 
 #define AOP_helper(NAME1, BIT, OP, a, b, la, sa, lb, sb) \
 	AOP0_helper(NAME1, BIT, OP, a, b, la, sa, lb, sb) \
@@ -2109,7 +2126,7 @@ static inline void clear_segs(CPUI386 *cpu)
 		cpu->cc.dst = sext ## BIT(x << y); \
 		cpu->cc.dst2 = ((x >> (BIT - y)) & 1); \
 		cpu->cc.op = CC_SHL; \
-		cpu->cc.mask = CF | PF | ZF | SF | OF; \
+		cpu->cc.mask = CF | PF | AF | ZF | SF | OF; \
 		sa(a, cpu->cc.dst); \
 	}
 
@@ -2203,7 +2220,7 @@ static inline void clear_segs(CPUI386 *cpu)
 		cpu->cc.dst = sext ## BIT(x >> y); \
 		cpu->cc.dst2 = (x >> (y - 1)) & 1; \
 		cpu->cc.op = CC_SHR; \
-		cpu->cc.mask = CF | PF | ZF | SF | OF; \
+		cpu->cc.mask = CF | PF | AF | ZF | SF | OF; \
 		sa(a, cpu->cc.dst); \
 	}
 
@@ -2228,7 +2245,7 @@ static inline void clear_segs(CPUI386 *cpu)
 			cpu->cc.dst2 = sext ## BIT((x << (count - 1)) | (count == 1 ? 0 : (y >> (BIT - (count - 1))))); \
 		} \
 		cpu->cc.op = CC_SHLD; \
-		cpu->cc.mask = CF | PF | ZF | SF | OF; \
+		cpu->cc.mask = CF | PF | AF | ZF | SF | OF; \
 		sa(a, cpu->cc.dst); \
 	}
 
@@ -2252,7 +2269,7 @@ static inline void clear_segs(CPUI386 *cpu)
 			cpu->cc.dst2 = sext ## BIT((x >> (count - 1)) | (y << (BIT - (count - 1)))); \
 		} \
 		cpu->cc.op = CC_SHRD; \
-		cpu->cc.mask = CF | PF | ZF | SF | OF; \
+		cpu->cc.mask = CF | PF | AF | ZF | SF | OF; \
 		sa(a, cpu->cc.dst); \
 	}
 
@@ -2267,7 +2284,7 @@ static inline void clear_segs(CPUI386 *cpu)
 		cpu->cc.dst = x >> y; \
 		cpu->cc.dst2 = (x >> (y - 1)) & 1; \
 		cpu->cc.op = CC_SAR; \
-		cpu->cc.mask = CF | PF | ZF | SF | OF; \
+		cpu->cc.mask = CF | PF | AF | ZF | SF | OF; \
 		sa(a, cpu->cc.dst); \
 	}
 
@@ -2456,6 +2473,7 @@ static inline void clear_segs(CPUI386 *cpu)
 #define BSF_helper(BIT, a, b, la, sa, lb, sb) \
 	u ## BIT src = lb(b); \
 	u ## BIT temp = 0; \
+	refresh_flags(cpu);    /* (ZF only: the others as they were, not dropped half-computed) */ \
 	cpu->cc.mask = 0; \
 	if (src == 0) { \
 		cpu->flags |= ZF; \
@@ -2474,6 +2492,7 @@ static inline void clear_segs(CPUI386 *cpu)
 #define BSR_helper(BIT, a, b, la, sa, lb, sb) \
 	s ## BIT src = lb(b); \
 	u ## BIT temp = BIT - 1; \
+	refresh_flags(cpu);    /* (ZF only: the others as they were, not dropped half-computed) */ \
 	cpu->cc.mask = 0; \
 	if (src == 0) { \
 		cpu->flags |= ZF; \
@@ -3838,6 +3857,7 @@ static IRAM_ATTR_X1 bool check_ioperm(CPUI386 *cpu, int port, int bit)
 
 #define DAA() \
 	u8 al = lreg8(0); \
+	refresh_flags(cpu);    /* (OF as it was: not dropped half-computed) */ \
 	int cf = get_CF(cpu); \
 	cpu->flags &= ~CF; \
 	if ((al & 0xf) > 9 || get_AF(cpu)) { \
@@ -3856,6 +3876,7 @@ static IRAM_ATTR_X1 bool check_ioperm(CPUI386 *cpu, int port, int bit)
 
 #define DAS() \
 	u8 al = lreg8(0); \
+	refresh_flags(cpu);    /* (OF as it was: not dropped half-computed) */ \
 	int cf = get_CF(cpu); \
 	cpu->flags &= ~CF; \
 	if ((al & 0xf) > 9 || get_AF(cpu)) { \
@@ -3872,17 +3893,21 @@ static IRAM_ATTR_X1 bool check_ioperm(CPUI386 *cpu, int port, int bit)
 	cpu->cc.dst = sext8(lreg8(0)); \
 	cpu->cc.mask = ZF | SF | PF;
 
+/* (OF as it was; ZF SF PF of the AL left, as DAA has them) */
 #define AAA() \
+	refresh_flags(cpu); \
 	if ((lreg8(0) & 0xf) > 9 || get_AF(cpu)) { \
 		sreg16(0, lreg16(0) + 0x106); \
 		cpu->flags |= AF | CF; \
 	} else { \
 		cpu->flags &= ~(AF | CF); \
 	} \
-	cpu->cc.mask = ZF | SF | PF; \
-	sreg8(0, lreg8(0) & 0xf);
+	sreg8(0, lreg8(0) & 0xf); \
+	cpu->cc.dst = sext8(lreg8(0)); \
+	cpu->cc.mask = ZF | SF | PF;
 
 #define AAS() \
+	refresh_flags(cpu); \
 	if ((lreg8(0) & 0xf) > 9 || get_AF(cpu)) { \
 		sreg16(0, lreg16(0) - 6); \
 		sreg8(4, lreg8(4) - 1); \
@@ -3890,8 +3915,9 @@ static IRAM_ATTR_X1 bool check_ioperm(CPUI386 *cpu, int port, int bit)
 	} else { \
 		cpu->flags &= ~(AF | CF); \
 	} \
-	cpu->cc.mask = ZF | SF | PF; \
-	sreg8(0, lreg8(0) & 0xf);
+	sreg8(0, lreg8(0) & 0xf); \
+	cpu->cc.dst = sext8(lreg8(0)); \
+	cpu->cc.mask = ZF | SF | PF;
 
 static bool larsl_helper(CPUI386 *cpu, int sel, uword *ar, uword *sl, int *zf)
 {
@@ -4332,7 +4358,7 @@ static uword EXEC1_JIT_FUNC(alu_grp1) alu_grp1(CPUI386 *cpu, int op, uword x, uw
 logic:
 	r = bits == 8 ? (s8)r : bits == 16 ? (s16)r : (s32)r;
 	cpu->cc.dst = r;
-	cpu->cc.mask = CF | PF | ZF | SF | OF;
+	cpu->cc.mask = CF | PF | AF | ZF | SF | OF;
 	return r;
 }
 
@@ -4448,6 +4474,37 @@ static bool fb_on;              /* (fastblock16.inc: the variant is in SRAM) */
 static void fb_flush(void);
 static void fb_release(void);
 #endif
+#if XJIT_ENABLE && FCORE_ENABLE
+/* frank-dos, the fifth variant (jit=4): src/fcore, src/xjit's runtime and
+ * its code cache; cpu_exec1 is the flash one (cpu_exec1_cold), for the
+ * rare instructions fcore hands it */
+#define cpu_exec1_xj cpu_exec1_cold
+extern char __ovl_xj_lma[], __ovl_xj_size[];
+static bool xj_on;              /* (xjit.inc: the variant is in SRAM) */
+static void xj_release(void);
+#elif XJIT_ENABLE
+/* frank-dos, the fifth variant (jit=4): src/xjit's translator, its code
+ * cache, and a compact cpu_exec1 for what it doesn't translate, cold
+ * opcodes in flash */
+#define EXEC1_COLD_GUARD(op) if (EXEC1_IS_COLD(op)) goto exec1_cold;
+#define EXEC1_HOT 1
+#define EXEC1_JIT 0
+#define EXEC1_COMPACT 1
+#define EXEC1_NAME cpu_exec1_xj
+#define EXEC1_ATTR __attribute__((section(".ovl_xj.cpu_exec1"), noinline, optimize(CPU_EXEC1_OPT)))
+#define EXEC1_TAB_ATTR __attribute__((section(".ovl_xj.pfxlabel")))
+#include "exec1.inc"
+#undef EXEC1_HOT
+#undef EXEC1_JIT
+#undef EXEC1_COMPACT
+#undef EXEC1_NAME
+#undef EXEC1_ATTR
+#undef EXEC1_TAB_ATTR
+#undef EXEC1_COLD_GUARD
+extern char __ovl_xj_lma[], __ovl_xj_size[];
+static bool xj_on;              /* (xjit.inc: the variant is in SRAM) */
+static void xj_release(void);
+#endif
 static bool fx16_on;            /* (fastloop.inc: fast_exec16 is in SRAM) */
 
 static bool (*exec1_fn)(CPUI386 *, int) = cpu_exec1_classic;
@@ -4457,9 +4514,35 @@ extern char __ovl_vma[], __ovl_classic_lma[], __ovl_classic_size[], __ovl_jit_lm
 /* the variant SRAM runs, before the CPU does (the jit setting, main.c) */
 /* mode: 0 the classic interpreter, 1 the compact one with the JIT,
  * 2 the 16-bit fast loop (FX16_ENABLE builds; else the classic one),
- * 3 the 16-bit block engine (FB16_ENABLE builds) */
+ * 3 the 16-bit block engine (FB16_ENABLE builds), 4 the x86 -> Thumb-2
+ * translator (XJIT_ENABLE builds) */
+#if FCORE_ENABLE
+static void fc_select(bool on);
+#endif
 void cpui386_select_core(int mode)
 {
+#if FCORE_ENABLE
+	fc_select(false);
+#endif
+#if XJIT_ENABLE
+	xj_on = false;
+	xj_release();
+	if (mode == 4) {
+		memcpy(__ovl_vma, __ovl_xj_lma, (size_t)__ovl_xj_size);
+		__asm volatile ("dsb\n\tisb" ::: "memory");
+		exec1_fn = cpu_exec1_xj;
+		fx16_on = false;
+#if FB16_ENABLE
+		fb_on = false;
+		fb_release();
+#endif
+		xj_on = true;
+#if FCORE_ENABLE
+		fc_select(true);
+#endif
+		return;
+	}
+#endif
 #if FB16_ENABLE
 	fb_on = false;
 	fb_release();
@@ -5360,6 +5443,22 @@ static bool pmret(CPUI386 *cpu, bool opsz16, int off, bool isiret)
 #include "fastloop.inc"
 #include "fastloop16.inc"
 #include "fastblock16.inc"
+#ifndef FCORE_ENABLE
+#define FCORE_ENABLE 0          /* frank-dos: src/fcore, the second core (under the JIT: jit=4) */
+#endif
+/* (fcore's handlers use some of fastloop16.inc's macro names: kept for
+ * its second include below) */
+#pragma push_macro("F16_NEXT")
+#pragma push_macro("F16_E")
+#pragma push_macro("F16_ALU_OPS")
+#undef F16_NEXT
+#undef F16_E
+#undef F16_ALU_OPS
+#include "fcore/fcore.inc"
+#pragma pop_macro("F16_ALU_OPS")
+#pragma pop_macro("F16_E")
+#pragma pop_macro("F16_NEXT")
+#include "xjit/xjit.inc"
 #if CPU_XLAT && FX16_ENABLE
 /* the jit variant's copy of the 16-bit loop, in front of the translator */
 #define FX16_XLAT 1
@@ -5418,6 +5517,21 @@ void cpui386_step(CPUI386 *cpu, int stepcount)
 		cpu->stop = false;
 #endif
 	/* (fast_exec: in SRAM only with the overlay's fx16 variant, FX16_ON) */
+#if FCORE_ENABLE
+	/* (no overlay: tools/cpubench, the second core on its own, or under the
+	 * JIT, which it enters at hot branch targets) */
+	if ((fc_on || !EXEC1_OVERLAY) && !fc_bypass) {
+		if (!fc_exec(cpu, stepcount))
+			cpu_exception(cpu);
+	} else
+#endif
+#if XJIT_ENABLE
+	/* (no overlay: tools/cpubench, the translator on its own) */
+	if ((xj_on || !EXEC1_OVERLAY) && !xj_bypass) {
+		if (!xj_exec(cpu, stepcount))
+			cpu_exception(cpu);
+	} else
+#endif
 #if FB16_ENABLE
 	/* (no overlay: tools/cpubench, the engine on its own) */
 	if (fb_on || !EXEC1_OVERLAY) {
@@ -5525,6 +5639,10 @@ void cpui386_reset(CPUI386 *cpu)
 #if FB16_ENABLE
 	if (fb_on)
 		fb_flush();
+#endif
+#if XJIT_ENABLE
+	if (xj_used)
+		xj_flush();
 #endif
 	for (int i = 0; i < 8; i++) {
 		REGi(i) = 0;

@@ -696,7 +696,7 @@ op16_test_b: {
 	F16_E(ep, R8P, 1, 0);
 	cpu->cc.dst = sext8(*ep & *rp);
 	cpu->cc.op = CC_AND;
-	cpu->cc.mask = CF | PF | ZF | SF | OF;
+	cpu->cc.mask = CF | PF | AF | ZF | SF | OF;
 	F16_NEXT;
 }
 op16_test_w: {
@@ -705,7 +705,7 @@ op16_test_w: {
 	F16_E(ep, R16P, 2, 0);
 	cpu->cc.dst = sext16(*(u16u *)ep & *rp);
 	cpu->cc.op = CC_AND;
-	cpu->cc.mask = CF | PF | ZF | SF | OF;
+	cpu->cc.mask = CF | PF | AF | ZF | SF | OF;
 	F16_NEXT;
 }
 op16_xchg_b: {
@@ -840,13 +840,13 @@ op16_moffs: {
 op16_test_al:
 	cpu->cc.dst = sext8(cpu->gprx[0].r8[0] & *p++);
 	cpu->cc.op = CC_AND;
-	cpu->cc.mask = CF | PF | ZF | SF | OF;
+	cpu->cc.mask = CF | PF | AF | ZF | SF | OF;
 	F16_NEXT;
 op16_test_ax:
 	cpu->cc.dst = sext16(*R16P(0) & *(u16u *)p);
 	p += 2;
 	cpu->cc.op = CC_AND;
-	cpu->cc.mask = CF | PF | ZF | SF | OF;
+	cpu->cc.mask = CF | PF | AF | ZF | SF | OF;
 	F16_NEXT;
 op16_mov_r8i:
 	*fx_r8(cpu, b & 7) = *p++;
@@ -952,7 +952,7 @@ op16_shift: {
 			cpu->cc.dst2 = (sx >> (y - 1)) & 1;
 			cpu->cc.op = CC_SAR;
 		}
-		cpu->cc.mask = CF | PF | ZF | SF | OF;
+		cpu->cc.mask = CF | PF | AF | ZF | SF | OF;
 		if (word)
 			*(u16u *)ep = cpu->cc.dst;
 		else
@@ -981,7 +981,7 @@ op16_grp3: {
 		} else
 			cpu->cc.dst = sext8(v & *p++);
 		cpu->cc.op = CC_AND;
-		cpu->cc.mask = CF | PF | ZF | SF | OF;
+		cpu->cc.mask = CF | PF | AF | ZF | SF | OF;
 		break;
 	case 2:                 /* NOT */
 		if (word)

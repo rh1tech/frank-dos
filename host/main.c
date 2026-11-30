@@ -9,7 +9,8 @@
  * DIR stands in for the SD card (default ./sd); the images are under DIR/386,
  * as on a card set up for frank-386. stdin takes the firmware's console
  * commands without the ~C ...~ wrapping: "type TEXT" (\r is Enter, {N} a raw
- * keycode), "screen", "regs", "shot FILE.ppm", "quit".
+ * keycode), "screen", "regs", "shot FILE.ppm", "snap FILE" (the guest, for
+ * tools/cpubench's replay on the M33), "quit".
  *
  * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
  * SPDX-License-Identifier: MIT
@@ -200,6 +201,42 @@ static void type_text(const char *t)
 	autotype_text(buf);
 }
 
+/* the guest as it is now, for tools/cpubench's replay on the M33 (bench.c,
+ * ARM_REPLAY): a 256-byte header, the x87's state, the low memory */
+extern unsigned long fpu_state_size(void);
+static int save_snap(const char *path)
+{
+	CPUI386 *cpu = pc->cpu;
+	FILE *f = fopen(path, "wb");
+	if (!f)
+		return -1;
+	uint32_t h[64] = { 0x50414e53, 1 };
+	for (int i = 0; i < 8; i++)
+		h[2 + i] = cpu->gprx[i].r32;
+	h[10] = cpu->next_ip;
+	cpu_getflags(cpu);
+	h[11] = cpu->flags;
+	h[12] = cpu->cpl;
+	h[13] = cpu->code16;
+	h[14] = cpu->sp_mask;
+	h[15] = cpu->cr0;
+	h[16] = cpu->cr2;
+	h[17] = cpu->cr3;
+	h[18] = cpu->idt.base; h[19] = cpu->idt.limit; h[20] = cpu->gdt.base; h[21] = cpu->gdt.limit;
+	for (int i = 0; i < 8; i++) {
+		h[22 + i * 4] = cpu->seg[i].sel; h[23 + i * 4] = cpu->seg[i].base;
+		h[24 + i * 4] = cpu->seg[i].limit; h[25 + i * 4] = cpu->seg[i].flags;
+	}
+	h[54] = cpu->fpu ? fpu_state_size() : 0;
+	h[55] = 0x120000;                       /* (real mode's reach, and the HMA) */
+	fwrite(h, 4, 64, f);
+	if (cpu->fpu)
+		fwrite(cpu->fpu, 1, h[54], f);
+	fwrite(cpu->phys_mem, 1, h[55], f);
+	fclose(f);
+	return 0;
+}
+
 static void console_line(char *line)
 {
 	size_t n = strlen(line);
@@ -223,10 +260,12 @@ static void console_line(char *line)
 		hle_report();
 	} else if (!strncmp(line, "shot ", 5)) {
 		printf(save_ppm(line + 5) ? "shot: cannot write %s\n" : "shot: %s\n", line + 5);
+	} else if (!strncmp(line, "snap ", 5)) {
+		printf(save_snap(line + 5) ? "snap: cannot write %s\n" : "snap: %s\n", line + 5);
 	} else if (!strcmp(line, "quit")) {
 		quit = 1;
 	} else if (n) {
-		printf("commands: type TEXT, mouse DX DY BUTTONS, screen, regs, shot FILE.ppm, quit\n");
+		printf("commands: type TEXT, mouse DX DY BUTTONS, screen, regs, shot FILE.ppm, snap FILE, quit\n");
 	}
 	fflush(stdout);
 }

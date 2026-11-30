@@ -154,6 +154,16 @@ struct CPUI386 {
 	void *hle_opaque;
 	bool stop;                               /* hle_trap returned false (cpu_exec1 left early) */
 	bool native_done;                        /* frank-dos: the FreeDOS port's "back to the kernel" */
+
+	/* frank-dos: the x86 JIT's (src/xjit), read by its generated code at
+	 * fixed offsets from the CPU (offsetof, under 4 KB) */
+	int32_t xj_budget;                       /* instructions the blocks may still run */
+	uint32_t xj_nzcv;                        /* the guest's CF ZF SF OF as APSR bits, on the way out */
+	uint32_t xj_flag;                        /* a slow path's verdict: 0 go on, else leave the block */
+	uint32_t xj_pf;                          /* PF: the parity of its low byte */
+	uint32_t xj_af;                          /* AF: its bit 4 */
+	uint32_t xj_apsr;                        /* the APSR before a read-modify-write that reads CF */
+	uint32_t xj_tmp;                         /* a value across a memory stub (LES's segment) */
 };
 
 typedef struct CPUI386 CPUI386;

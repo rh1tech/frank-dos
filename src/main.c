@@ -29,6 +29,7 @@
 
 #include "board_config.h"
 #include "jit16.h"
+#include "gfx_mem.h"
 #include "psram_init.h"
 #if USB_CDC_CONSOLE
 #include "usb_console.h"
@@ -1049,6 +1050,13 @@ static bool init_hardware(void) {
     uint psram_pin = get_psram_pin();
     DBG_PRINT("  PSRAM CS pin: GPIO%d\n", psram_pin);
     psram_init(psram_pin);
+#if GFX_SPLIT
+    /* (the VGA memory's top, PSRAM under the native arena: gfx_mem.h) */
+    _Static_assert(GFX_HI_ADDR == PSRAM_BASE_ADDR + (8u << 20) - FDOS_ARENA_BYTES - GFX_HI_BYTES,
+                   "gfx_mem.h: GFX_HI_ADDR");
+    _Static_assert(GFX_PSRAM_BYTES == GFX_HI_BYTES, "jit16.h: GFX_PSRAM_BYTES");
+    memset(gfx_hi, 0, GFX_HI_BYTES);
+#endif
     uint8_t psram_mfid, psram_kgd;
     psram_get_id(&psram_mfid, &psram_kgd);
     DBG_PRINT("  PSRAM ID: MF %02X KGD %02X%s\n", psram_mfid, psram_kgd,
@@ -1377,8 +1385,8 @@ static bool init_emulator(void) {
 #if EXEC1_OVERLAY
     /* the CPU in SRAM: the classic interpreter, the JIT or the fast loops (frankdos.ini jit=0/1/2) */
     cpui386_select_core(config_get_jit());
-    DBG_PRINT("CPU: %s\n", config_get_jit() == 3 ? "16-bit block engine" : config_get_jit() == 2 ? "16-bit fast loop" :
-              config_get_jit() ? "real-mode JIT" : "classic interpreter");
+    DBG_PRINT("CPU: %s\n", config_get_jit() == 4 ? "x86 JIT" : config_get_jit() == 3 ? "16-bit block engine" :
+              config_get_jit() == 2 ? "16-bit fast loop" : config_get_jit() ? "real-mode JIT" : "classic interpreter");
 #endif
     /* the disk images are INT 13h's (hle/int13.c), not an emulated controller's;
      * boot=sd (frankdos.ini): no hard disk image, the SD card is C: */
@@ -1398,15 +1406,26 @@ static bool init_emulator(void) {
         return false;
     }
     config.mem_size -= FDOS_ARENA_BYTES;
+#if GFX_SPLIT
+    config.mem_size -= GFX_HI_BYTES;        /* (the VGA memory's top, under the arena: gfx_mem.h) */
+#endif
 #if JIT16 && !CPU_XLAT
     /* the JIT's store of compiled blocks, under the kernel's data (jit16.h) */
     if (config_get_jit() == 1)
         config.mem_size -= JIT_STORE_BYTES;
 #endif
+#if XJIT_ENABLE && EXEC1_OVERLAY
+    if (config_get_jit() == 4)
+        config.mem_size -= XJ_PSRAM_BYTES;
+#endif
     pc = pc_new(vga_redraw, platform_poll, NULL, NULL, &config);
 #if JIT16 && !CPU_XLAT
     if (config_get_jit() == 1)
-        jit_store_init((uint8_t *)PSRAM_BASE_ADDR + (8u << 20) - FDOS_ARENA_BYTES - JIT_STORE_BYTES, JIT_STORE_BYTES);
+        jit_store_init((uint8_t *)PSRAM_BASE_ADDR + (8u << 20) - FDOS_ARENA_BYTES - GFX_PSRAM_BYTES - JIT_STORE_BYTES, JIT_STORE_BYTES);
+#endif
+#if XJIT_ENABLE && EXEC1_OVERLAY
+    if (config_get_jit() == 4)
+        xj_psram_init((uint8_t *)PSRAM_BASE_ADDR + (8u << 20) - FDOS_ARENA_BYTES - GFX_PSRAM_BYTES - XJ_PSRAM_BYTES);
 #endif
     dosrt_psram_init();
     if (!pc) {
@@ -1458,6 +1477,22 @@ static bool init_emulator(void) {
     return true;
 }
 
+/* The PSRAM out of QPI mode and the watchdog's reset, all from RAM: a
+ * flash read right after psram_reset_to_spi() has come back garbled
+ * (watchdog_reboot's literal pool; the board locked up), so nothing in
+ * between reads the flash. watchdog_reboot(0, 0, 0)'s register writes. */
+static void __no_inline_not_in_flash_func(reboot_from_ram)(void) {
+    psram_reset_to_spi();
+    hw_clear_bits(&watchdog_hw->ctrl, WATCHDOG_CTRL_ENABLE_BITS);
+    watchdog_hw->scratch[4] = 0;        /* (a plain boot, not to a PC) */
+    hw_set_bits(&psm_hw->wdsel, PSM_WDSEL_BITS & ~(PSM_WDSEL_ROSC_BITS | PSM_WDSEL_XOSC_BITS));
+    hw_clear_bits(&watchdog_hw->ctrl, WATCHDOG_CTRL_PAUSE_DBG0_BITS | WATCHDOG_CTRL_PAUSE_DBG1_BITS |
+                                      WATCHDOG_CTRL_PAUSE_JTAG_BITS);
+    hw_set_bits(&watchdog_hw->ctrl, WATCHDOG_CTRL_TRIGGER_BITS);
+    for (;;)
+        __asm volatile ("" ::: "memory");
+}
+
 /* Every software reboot goes through here (frank-ecat's platform_reboot):
  * core 1 is stopped (it may be reading PSRAM) and the PSRAM taken out of
  * QPI mode first, or the boot ROM cannot read the flash after a warm reset. */
@@ -1472,9 +1507,10 @@ void __attribute__((noreturn)) platform_reboot(bool bootsel) {
         busy_wait_us(10);
     }
     save_and_disable_interrupts();
+    if (!bootsel)
+        reboot_from_ram();
     psram_reset_to_spi();
-    if (bootsel) reset_usb_boot(0, 0);
-    watchdog_reboot(0, 0, 0);
+    reset_usb_boot(0, 0);
     while (1) tight_loop_contents();
 }
 
@@ -1541,8 +1577,8 @@ static void console_cmd(char *line) {
     else if (sscanf(line, "jit %d", &(int){0}) == 1) {   /* the jit setting, saved: at the next boot */
         /* into frankdos.ini, its jit= line only: config_save_all() would write
          * a config.ini of its own, without the disks INT 13h took over */
-        int on = atoi(line + 4);           /* 0 classic, 1 the JIT, 2 the fast loops, 3 the 16-bit block engine */
-        if (on < 0 || on > 3)
+        int on = atoi(line + 4);           /* 0 classic, 1 the JIT, 2 the fast loops, 3 the 16-bit block engine, 4 the x86 JIT */
+        if (on < 0 || on > 4)
             on = 1;
         FIL *const fp = &util_fil;
         static char ini[1024] __attribute__((section(".psram_bss"))), out[1100] __attribute__((section(".psram_bss")));
@@ -1610,7 +1646,55 @@ static void console_cmd(char *line) {
         printf("xlat %d\n", m);
     }
 #endif
+#if XJIT_ENABLE && FCORE_ENABLE
+    else if (sscanf(line, "xjhot %d", &(int){0}) == 1) {   /* jit=4: runs before code is translated */
+        extern uint8_t fc_hot_runs;
+        int n = atoi(line + 6);
+        fc_hot_runs = n < 0 ? 0 : n > 254 ? 254 : n;  /* (the count is 8 bits, 255 its last) */
+        printf("xjhot %u\n", fc_hot_runs);
+    }
+    else if (!strcmp(line, "xjzero")) {          /* jit=4: its counters from 0 (not "jit0": that is "jit %d") */
+        extern uint32_t xj_stat_blocks, xj_stat_flushes, xj_stat_interp, xj_stat_inval, xj_stat_enter,
+            xj_stat_link, xj_stat_smc, xj_stat_slow, xj_stat_ind;
+        extern uint32_t fc_stat_jit, fc_stat_jinsn, fc_stat_rare, fc_stat_slow;
+        xj_stat_blocks = xj_stat_flushes = xj_stat_interp = xj_stat_inval = xj_stat_enter = 0;
+        xj_stat_link = xj_stat_smc = xj_stat_slow = xj_stat_ind = 0;
+        fc_stat_jit = fc_stat_jinsn = fc_stat_rare = fc_stat_slow = 0;
+        extern uint32_t xj_stat_halves;
+        xj_stat_halves = 0;
+        printf("xjzero\n");
+    }
+#endif
     else if (!strcmp(line, "jit")) {             /* the real-mode JIT's counters */
+#if XJIT_ENABLE
+        extern uint32_t xj_stat_blocks, xj_stat_flushes, xj_stat_interp, xj_stat_inval, xj_stat_enter,
+            xj_stat_link, xj_stat_smc, xj_stat_slow, xj_stat_ind;
+        printf("xj: blocks %lu flushes %lu (by writes %lu, smc %lu) enters %lu links %lu ind %lu interp %lu slow %lu\n",
+               (unsigned long)xj_stat_blocks, (unsigned long)xj_stat_flushes, (unsigned long)xj_stat_inval,
+               (unsigned long)xj_stat_smc, (unsigned long)xj_stat_enter, (unsigned long)xj_stat_link,
+               (unsigned long)xj_stat_ind, (unsigned long)xj_stat_interp, (unsigned long)xj_stat_slow);
+#if FCORE_ENABLE
+        extern uint32_t fc_stat_jit, fc_stat_jinsn, fc_stat_rare, fc_stat_slow;
+        extern uint8_t fc_hot_runs;
+        extern uint32_t xj_stat_halves;
+        printf("fcore: jit entries %lu, %lu insns translated, rare %lu, slow %lu, hot at %u runs; cycle %lu; halves emptied %lu\n",
+               (unsigned long)fc_stat_jit, (unsigned long)fc_stat_jinsn, (unsigned long)fc_stat_rare,
+               (unsigned long)fc_stat_slow, fc_hot_runs, pc ? (unsigned long)pc->cpu->cycle : 0ul,
+               (unsigned long)xj_stat_halves);
+        /* (diagnostic builds: what cpu_exec1 ran, by opcode, 0F xx at 1xx) */
+#if defined(FC_RAREOPS) || defined(XJ_IOPS)
+        for (int w = 0; w < 2; w++) {
+            extern uint32_t fc_stat_rop[0x200], xj_stat_iop[0x200];
+            uint32_t *h = w ? xj_stat_iop : fc_stat_rop;
+            printf(w ? "xj interp:" : "fc rare:");
+            for (int k = 0; k < 0x200; k++)
+                if (h[k] > 2000)
+                    printf(" %x:%lu", k, (unsigned long)h[k]);
+            printf("\n");
+        }
+#endif
+#endif
+#endif
 #if FB16_ENABLE
         extern uint32_t fb_stat_blocks, fb_stat_flushes, fb_stat_interp, fb_stat_fallbacks, fb_stat_inval;
         printf("blocks: built %lu flushes %lu (by writes %lu) interp %lu fallbacks %lu\n",

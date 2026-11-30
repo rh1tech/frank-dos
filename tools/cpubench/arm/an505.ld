@@ -13,7 +13,7 @@ SECTIONS
 		*(.rodata*)
 		. = ALIGN(4);
 	} > RAM
-	.ARM.exidx : { *(.ARM.exidx*) } > RAM
+	.ARM.exidx : { __exidx_start = .; *(.ARM.exidx*) __exidx_end = .; } > RAM
 	.data : { *(.data*) . = ALIGN(4); } > RAM
 	.bss (NOLOAD) : { __bss_start__ = .; *(.bss*) *(COMMON) . = ALIGN(8); __bss_end__ = .; } > RAM
 	end = .;

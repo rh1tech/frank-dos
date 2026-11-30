@@ -74,6 +74,9 @@ static bool EXEC1_ATTR EXEC1_NAME(CPUI386 *cpu, int stepcount)
 #if CPU_IP_RING
 	cpu_ip_ring[cpu_ip_ring_pos++ & (CPU_IP_RING_N - 1)] = cpu->ip;
 #endif
+#if CPU_HOTMAP
+	hotmap_note(cpu);
+#endif
 #if BB_PROFILE
 	{ static uint32_t bb_prev; bb_note(cpu->ip, bb_prev); bb_prev = cpu->ip; }
 #endif

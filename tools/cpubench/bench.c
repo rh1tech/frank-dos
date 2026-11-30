@@ -97,8 +97,13 @@ static void run(CPUI386 *cpu, uint64_t limit)
 {
 	g_exc = -1;
 	uint64_t c0 = cpui386_get_cycle(cpu);
+#ifdef FZRUN_LIMIT
+	limit = FZRUN_LIMIT;    /* (bisecting a case on the M33: armbisect.sh) */
+#endif
 	while (!cpu->halt && g_exc < 0 && (uint64_t)(cpui386_get_cycle(cpu) - c0) < limit) {
 		int sl = getenv("FZSLICE") ? atoi(getenv("FZSLICE")) : 1 << 14;
+		if ((uint64_t)sl > limit - (cpui386_get_cycle(cpu) - c0))
+			sl = limit - (cpui386_get_cycle(cpu) - c0);
 		uint64_t cb = cpui386_get_cycle(cpu);
 		uint32_t ipb = cpu->next_ip;
 		cpui386_step(cpu, sl);
@@ -601,6 +606,13 @@ static int fuzz(uint64_t seed, unsigned start, unsigned count, int verbose)
 		uint32_t st[16];
 		for (int i = 0; i < 8; i++) st[i] = cpu->gprx[i].r32;
 		st[8] = cpu_getflags(cpu);
+#ifdef FZ_EXC_NOFLAGS
+		/* (src/xjit: the arithmetic flags no later instruction would
+		 * have read aren't computed, so where a case stops other than at
+		 * its HLT, a fault or the instruction limit, they may be stale) */
+		if (g_exc >= 0 || !cpu->halt)
+			st[8] &= ~0x8d5u;
+#endif
 		st[9] = g_exc >= 0 ? cpu->ip : cpu->next_ip;
 		st[10] = g_exc;
 		st[11] = g_exc >= 0 ? g_excerr : 0;
@@ -613,6 +625,9 @@ static int fuzz(uint64_t seed, unsigned start, unsigned count, int verbose)
 		if (rm16) {
 			h = fnv(h, mem + RM_DATA, RM_DATA_BYTES);
 			h = fnv(h, mem + RM_CODE, 8192);        /* (self-modifying stores) */
+#ifdef FZ_HASH_ALL
+			h = fnv(h, mem, 0x110000);      /* (stray stores anywhere in real mode's reach) */
+#endif
 		}
 		if (fzmode == 1) {      /* (no pool aliasing: the regions the registers point at) */
 			h = fnv(h, mem + 0x500000, 0x6000);
@@ -626,13 +641,26 @@ static int fuzz(uint64_t seed, unsigned start, unsigned count, int verbose)
 			if (verbose > 1)        /* (the segment registers: not in the hash) */
 				printf(" es=%04x cs=%04x ss=%04x ds=%04x", (unsigned)cpu->seg[0].sel, (unsigned)cpu->seg[1].sel,
 				       (unsigned)cpu->seg[2].sel, (unsigned)cpu->seg[3].sel);
+			if (fzmode == 1)
+				printf(" m50=%08x m12f=%08x m51=%08x", fnv(2166136261u, mem + 0x500000, 0x6000),
+				       fnv(2166136261u, mem + 0x12f000, 0x2000), fnv(2166136261u, mem + 0x510000, 0x6000));
 			if (rm16)       /* (frank-dos: the real-mode data and code, in the hash too) */
 				printf(" rmdata=%08x rmcode=%08x", fnv(2166136261u, mem + RM_DATA, RM_DATA_BYTES),
 				       fnv(2166136261u, mem + RM_CODE, 8192));
-			if (rm16 && getenv("FZDUMP")) {         /* (the real-mode data, for cmp) */
+			if (getenv("FZDUMP")) {         /* (all of memory, for cmp) */
 				FILE *df = fopen(getenv("FZDUMP"), "wb");
 				if (df) fwrite(mem, 1, MEM_SIZE + 65536, df), fclose(df);
 			}
+#ifdef FZ_HASH_ALL
+			if (verbose > 1)        /* (low memory, 64 KB at a time) */
+				for (uint32_t k = 0; k < 0x110000; k += 0x10000)
+					printf(" m%02x=%08x", (unsigned)(k >> 16), fnv(2166136261u, mem + k, 0x10000));
+#endif
+#ifdef FZ_HASH_REGION
+			if (verbose > 1)        /* (a 64 KB region's bytes that differ: 16 at a time) */
+				for (uint32_t k = FZ_HASH_REGION; k < FZ_HASH_REGION + 0x10000u; k += 16)
+					printf(" %05x=%08x", (unsigned)k, fnv(2166136261u, mem + k, 16));
+#endif
 			printf(" code=");
 			for (uint8_t *p = code; p < end; p++) printf("%02x", *p);
 			printf("\n");
@@ -657,7 +685,10 @@ static bool r_trap(CPUI386 *cpu) { (void)cpu; r_stop = 1; return false; }
 
 static CPUI386 *r_cpu(uint8_t *m, uint32_t size, const uint32_t *h, const void *fpu)
 {
-	CPUI386 *cpu = cpui386_new(5, (char *)m, size, NULL);
+	CPU_CB *cb;
+	CPUI386 *cpu = cpui386_new(5, (char *)m, size, &cb);
+	cb->io_read8 = io_in8; cb->io_read16 = io_in16; cb->io_read32 = io_in32;
+	cb->io_write8 = io_out8; cb->io_write16 = io_out16; cb->io_write32 = io_out32;
 	cpui386_enable_fpu(cpu);
 	cpui386_reset_pm(cpu, h[10]);
 	for (int i = 0; i < 8; i++) cpu->gprx[i].r32 = h[2 + i];
@@ -677,12 +708,15 @@ static CPUI386 *r_cpu(uint8_t *m, uint32_t size, const uint32_t *h, const void *
 	return cpu;
 }
 
+#ifndef REPLAY_LIMIT
+#define REPLAY_LIMIT 3000000
+#endif
 static void r_run(CPUI386 *cpu)
 {
 	r_stop = 0;
 	g_exc = -1;
 	long c0 = cpui386_get_cycle(cpu);
-	while (!r_stop && !cpu->halt && g_exc < 0 && cpui386_get_cycle(cpu) - c0 < 3000000)
+	while (!r_stop && !cpu->halt && g_exc < 0 && cpui386_get_cycle(cpu) - c0 < REPLAY_LIMIT)
 		cpui386_step(cpu, 1 << 14);
 }
 
@@ -708,10 +742,18 @@ static void replay(const char *dir)
 		uint32_t st[2][14];
 		int stop[2], exc[2];
 		long n[2];
+		uint64_t ns[2];
 		for (int v = 0; v < 2; v++) {
 			fx_kernel_on = v == 0;
+#if XJIT_ENABLE
+			/* (src/xjit: the translator, then cpu_exec1 alone) */
+			extern bool xj_bypass;
+			xj_bypass = v == 1;
+#endif
 			CPUI386 *cpu = r_cpu(v ? mb : ma, size, h, fpubuf);
+			uint64_t t0 = now_ns();
 			r_run(cpu);
+			ns[v] = now_ns() - t0;
 			for (int i = 0; i < 8; i++) st[v][i] = cpu->gprx[i].r32;
 			st[v][8] = cpu_getflags(cpu);
 			st[v][9] = cpu->ip; st[v][10] = cpu->next_ip;
@@ -721,8 +763,85 @@ static void replay(const char *dir)
 			cpui386_delete(cpu);
 		}
 		int same = !memcmp(st[0], st[1], sizeof st[0]) && !memcmp(ma, mb, size);
-		printf("R %d %s: %ld insns, stop %d/%d exc %d/%d eip %08x/%08x\n", k, same ? "same" : "DIFF",
-		       n[1], stop[0], stop[1], exc[0], exc[1], (unsigned)st[0][10], (unsigned)st[1][10]);
+		printf("R %d %s: %ld insns, stop %d/%d exc %d/%d eip %08x/%08x, M33 insns per insn %.1f / %.1f\n", k,
+		       same ? "same" : "DIFF", n[1], stop[0], stop[1], exc[0], exc[1], (unsigned)st[0][10], (unsigned)st[1][10],
+		       n[0] ? (double)ns[0] / n[0] : 0.0, n[1] ? (double)ns[1] / n[1] : 0.0);
+#if XJIT_ENABLE
+		{
+			extern uint32_t xj_stat_blocks, xj_stat_flushes, xj_stat_interp, xj_stat_inval, xj_stat_enter,
+				xj_stat_link, xj_stat_smc, xj_stat_slow, xj_stat_ind;
+			printf("  xj: blocks %lu flushes %lu (by writes %lu, smc %lu) enters %lu links %lu ind %lu interp %lu slow %lu\n",
+			       (unsigned long)xj_stat_blocks, (unsigned long)xj_stat_flushes, (unsigned long)xj_stat_inval,
+			       (unsigned long)xj_stat_smc, (unsigned long)xj_stat_enter, (unsigned long)xj_stat_link,
+			       (unsigned long)xj_stat_ind, (unsigned long)xj_stat_interp, (unsigned long)xj_stat_slow);
+			xj_stat_blocks = xj_stat_flushes = xj_stat_inval = xj_stat_smc = xj_stat_enter = xj_stat_link =
+				xj_stat_ind = xj_stat_interp = xj_stat_slow = 0;
+			{
+				extern uint32_t xj_stat_hw_entry, xj_stat_hw_insn, xj_stat_hw_exit, xj_stat_insns;
+				if (xj_stat_insns)
+					printf("  code bytes per instruction: %.1f entry, %.1f its own, %.1f exits\n",
+					       2.0 * xj_stat_hw_entry / xj_stat_insns, 2.0 * xj_stat_hw_insn / xj_stat_insns,
+					       2.0 * xj_stat_hw_exit / xj_stat_insns);
+				xj_stat_hw_entry = xj_stat_hw_insn = xj_stat_hw_exit = xj_stat_insns = 0;
+				extern uint32_t xj_stat_cold;
+				printf("  cold block runs (cpu_exec1's) %lu\n", (unsigned long)xj_stat_cold);
+				xj_stat_cold = 0;
+#if FCORE_ENABLE
+				{
+					extern uint32_t fc_stat_jit, fc_stat_jinsn, fc_stat_rare, fc_stat_slow, xj_stat_halves;
+					printf("  fcore: jit entries %lu, translated %lu insns, rare %lu, slow %lu, halves %lu\n",
+					       (unsigned long)fc_stat_jit, (unsigned long)fc_stat_jinsn,
+					       (unsigned long)fc_stat_rare, (unsigned long)fc_stat_slow, (unsigned long)xj_stat_halves);
+					xj_stat_halves = 0;
+					fc_stat_jit = fc_stat_jinsn = fc_stat_rare = fc_stat_slow = 0;
+#ifdef FC_RAREOPS
+					extern uint32_t fc_stat_rop[0x200];
+					printf("  fcore rare:");
+					for (int t = 0; t < 16; t++) {
+						int bi = 0;
+						for (int k = 1; k < 0x200; k++)
+							if (fc_stat_rop[k] > fc_stat_rop[bi]) bi = k;
+						if (!fc_stat_rop[bi]) break;
+						printf(" %x:%lu", bi, (unsigned long)fc_stat_rop[bi]);
+						fc_stat_rop[bi] = 0;
+					}
+					printf("\n");
+#endif
+#ifdef FC_OPHIST
+					extern uint32_t fc_ophist[0x200];
+					printf("  fcore ran:");
+					for (int t = 0; t < 24; t++) {
+						int bi = 0;
+						for (int k = 1; k < 0x200; k++)
+							if (fc_ophist[k] > fc_ophist[bi]) bi = k;
+						if (!fc_ophist[bi]) break;
+						printf(" %x:%lu", bi, (unsigned long)fc_ophist[bi]);
+						fc_ophist[bi] = 0;
+					}
+					printf("\n");
+					memset(fc_ophist, 0, sizeof fc_ophist);
+#endif
+				}
+#endif
+			}
+#ifdef XJ_IOPS
+			extern uint32_t xj_stat_iop[0x200];
+			printf("  interpreted:");
+			for (int t = 0; t < 16; t++) {
+				int m = 0;
+				for (int i = 1; i < 0x200; i++)
+					if (xj_stat_iop[i] > xj_stat_iop[m])
+						m = i;
+				if (!xj_stat_iop[m])
+					break;
+				printf(" %s%02x:%lu", m & 0x100 ? "0f" : "", m & 0xff, (unsigned long)xj_stat_iop[m]);
+				xj_stat_iop[m] = 0;
+			}
+			printf("\n");
+			memset(xj_stat_iop, 0, sizeof xj_stat_iop);
+#endif
+		}
+#endif
 		if (!same) {
 			for (int i = 0; i < 14; i++)
 				if (st[0][i] != st[1][i])
@@ -786,8 +905,8 @@ int main(int argc, char **argv)
 		}
 		return bad;
 	}
-	if (argc >= 4 && !strcmp(argv[1], "fuzz"))
-		return fuzz(strtoull(argv[2], NULL, 0), 0, strtoul(argv[3], NULL, 0), argc > 4);
+	if (argc >= 4 && !strcmp(argv[1], "fuzz"))     /* (v, vv: the state of each case, and more) */
+		return fuzz(strtoull(argv[2], NULL, 0), 0, strtoul(argv[3], NULL, 0), argc > 4 ? (int)strlen(argv[4]) : 0);
 	if (argc >= 4 && !strcmp(argv[1], "fuzzk")) {
 		kmode = 1;
 		return fuzz(strtoull(argv[2], NULL, 0), 0, strtoul(argv[3], NULL, 0), argc > 4);
@@ -815,6 +934,9 @@ int main(void)
 	kmode = 1;
 #endif
 	mem_slack_clear();
+#ifdef FC_BYPASS
+	{ extern bool fc_bypass; fc_bypass = true; }    /* (src/xjit as the dispatcher, fcore under it) */
+#endif
 #ifndef ARM_FUZZ_START
 #define ARM_FUZZ_START 0
 #define ARM_FUZZ_V 0
@@ -837,6 +959,82 @@ int main(void)
 		bad |= bench16(arm_bench_names[i], img, size);
 #else
 		bad |= bench(arm_bench_names[i], img, size, 0);
+#endif
+#if XJIT_ENABLE
+		{       /* (src/xjit's counters, each image's own) */
+			extern uint32_t xj_stat_blocks, xj_stat_flushes, xj_stat_interp, xj_stat_inval, xj_stat_enter,
+				xj_stat_link, xj_stat_smc, xj_stat_slow, xj_stat_ind;
+			printf("  xj: blocks %lu flushes %lu (by writes %lu, smc %lu) enters %lu links %lu ind %lu interp %lu slow %lu\n",
+			       (unsigned long)xj_stat_blocks, (unsigned long)xj_stat_flushes, (unsigned long)xj_stat_inval,
+			       (unsigned long)xj_stat_smc, (unsigned long)xj_stat_enter, (unsigned long)xj_stat_link,
+			       (unsigned long)xj_stat_ind, (unsigned long)xj_stat_interp, (unsigned long)xj_stat_slow);
+			xj_stat_blocks = xj_stat_flushes = xj_stat_inval = xj_stat_smc = xj_stat_enter = xj_stat_link =
+				xj_stat_ind = xj_stat_interp = xj_stat_slow = 0;
+			{
+				extern uint32_t xj_stat_hw_entry, xj_stat_hw_insn, xj_stat_hw_exit, xj_stat_insns;
+				if (xj_stat_insns)
+					printf("  code bytes per instruction: %.1f entry, %.1f its own, %.1f exits\n",
+					       2.0 * xj_stat_hw_entry / xj_stat_insns, 2.0 * xj_stat_hw_insn / xj_stat_insns,
+					       2.0 * xj_stat_hw_exit / xj_stat_insns);
+				xj_stat_hw_entry = xj_stat_hw_insn = xj_stat_hw_exit = xj_stat_insns = 0;
+				extern uint32_t xj_stat_cold;
+				printf("  cold block runs (cpu_exec1's) %lu\n", (unsigned long)xj_stat_cold);
+				xj_stat_cold = 0;
+#if FCORE_ENABLE
+				{
+					extern uint32_t fc_stat_jit, fc_stat_jinsn, fc_stat_rare, fc_stat_slow, xj_stat_halves;
+					printf("  fcore: jit entries %lu, translated %lu insns, rare %lu, slow %lu, halves %lu\n",
+					       (unsigned long)fc_stat_jit, (unsigned long)fc_stat_jinsn,
+					       (unsigned long)fc_stat_rare, (unsigned long)fc_stat_slow, (unsigned long)xj_stat_halves);
+					xj_stat_halves = 0;
+					fc_stat_jit = fc_stat_jinsn = fc_stat_rare = fc_stat_slow = 0;
+#ifdef FC_RAREOPS
+					extern uint32_t fc_stat_rop[0x200];
+					printf("  fcore rare:");
+					for (int t = 0; t < 16; t++) {
+						int bi = 0;
+						for (int k = 1; k < 0x200; k++)
+							if (fc_stat_rop[k] > fc_stat_rop[bi]) bi = k;
+						if (!fc_stat_rop[bi]) break;
+						printf(" %x:%lu", bi, (unsigned long)fc_stat_rop[bi]);
+						fc_stat_rop[bi] = 0;
+					}
+					printf("\n");
+#endif
+#ifdef FC_OPHIST
+					extern uint32_t fc_ophist[0x200];
+					printf("  fcore ran:");
+					for (int t = 0; t < 24; t++) {
+						int bi = 0;
+						for (int k = 1; k < 0x200; k++)
+							if (fc_ophist[k] > fc_ophist[bi]) bi = k;
+						if (!fc_ophist[bi]) break;
+						printf(" %x:%lu", bi, (unsigned long)fc_ophist[bi]);
+						fc_ophist[bi] = 0;
+					}
+					printf("\n");
+					memset(fc_ophist, 0, sizeof fc_ophist);
+#endif
+				}
+#endif
+			}
+#ifdef XJ_IOPS
+			extern uint32_t xj_stat_iop[0x200];
+			printf("  interpreted:");
+			for (int t = 0; t < 16; t++) {
+				int m = 0;
+				for (int i = 1; i < 0x200; i++)
+					if (xj_stat_iop[i] > xj_stat_iop[m])
+						m = i;
+				if (!xj_stat_iop[m])
+					break;
+				printf(" %s%02x:%lu", m & 0x100 ? "0f" : "", m & 0xff, (unsigned long)xj_stat_iop[m]);
+				xj_stat_iop[m] = 0;
+			}
+			printf("\n");
+			memset(xj_stat_iop, 0, sizeof xj_stat_iop);
+#endif
+		}
 #endif
 #if JIT16
 		/* (each image's own: the counters from zero) */

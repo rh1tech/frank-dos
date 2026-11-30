@@ -14,7 +14,19 @@
  * kernel's data (fdos/dosrt.h): main.c takes it from the guest's RAM when
  * the JIT runs, and tells the JIT with jit_store_init() */
 #define JIT_STORE_BYTES (512u * 1024u)
-#if JIT16
+/* GFX_SPLIT builds: the VGA memory's top 64 KB, under the kernel's arena
+ * (gfx_mem.h); these stores go below it */
+#if GFX_SPLIT
+#define GFX_PSRAM_BYTES (64u * 1024u)    /* (gfx_mem.h's GFX_HI_BYTES) */
+#else
+#define GFX_PSRAM_BYTES 0u
+#endif
+/* jit=4's (src/xjit) block table, the same way */
+#define XJ_PSRAM_BYTES (128u * 1024u)
+#if XJIT_ENABLE
+void xj_psram_init(void *at);
+#endif
+#if JIT16 || XJIT_ENABLE
 void jit_note_write(uint32_t addr, uint32_t len);
 void jit_store_init(void *base, uint32_t bytes);
 #else

@@ -18,10 +18,37 @@ FRANK Next master, 504 MHz, PSRAM 133 MHz, flash 84 MHz, HDMI. Run with `tools/b
 | 2026-11-24 | native FreeDOS, jit=0, mixer on core 1 | 5.017 | | | |
 | 2026-11-25 | **jit=2, the 16-bit fast loop** (fastloop16.inc) | **9.753** | | | 1205 gametics in 4324 realtics: ×1.94 |
 | 2026-11-25 | jit=2 with fastloop.inc's 32-bit loop in the same overlay | **10.140** | | | 4159 realtics |
+| 2026-11-30 | M2 board (504 MHz, PSRAM 133): jit=2 | 10.02 | | | 4208 realtics; the baseline for jit=4 |
+| 2026-11-30 | M2: **jit=4, src/fcore + src/xjit** (heat 16, 173 KB code cache, VGA split at 160 KB) | **20.3–20.9** | 15067 | 2259.0K | ×2 on jit=2; CheckIt's CPU test shows "Maximum Performance Level Reached" (80486, 146.6 MHz). The split broke DOS Doom 1.9 on HDMI |
+| 2026-11-30 | M2: jit=4, VGA split at 192 KB, scanout prefetch, 141 KB code cache (heat 16, not retuned) | 17.31 | | | DOS Doom 1.9 clean on HDMI; 61 flushes |
 
 Notes:
 - `--no-jit` builds put the interpreter in a slower layout (4.412 fps, 4361, 1518.3K): compare with `jit=0` at run time, not with `--no-jit`.
 - No HIMEM or EMM386 in the image's CONFIG.SYS, so Doom 286 runs without XMS on both.
+
+## jit=4: the second core and its x86 -> Thumb-2 JIT (2026-11-30, M2)
+
+src/fcore (an interpreter written from scratch: host-pointer fetch, direct
+memory windows, faults by longjmp, cpu_exec1's lazy flags) is the main loop;
+at taken branches it counts heat and runs the code src/xjit translated once a
+target has run 16 times. The JIT's blocks chain to each other (direct links,
+an indirect table for RET and jumps through registers) and return to fcore
+where they end. Doom 286 map 11 timedemo, 1205 gametics each:
+
+| Step | fps | What it changed |
+|---|---|---|
+| jit=2 (baseline on this board) | 10.02 | |
+| fcore + JIT, 86 KB code cache | 9.9 | the cache thrashed: 57,000 translations, 99 full flushes in one demo |
+| VGA memory's top 64 KB in PSRAM (src/gfx_mem.h), cache 147 KB | 12.6 | 10 flushes |
+| heat 48 | 13.2 | |
+| denser code (PUSH/POP/segment-load stubs, 16-bit offsets masked in the stubs): 22 -> 17.3 B per x86 instruction; block table 1024 -> 4096 entries | 15.6 | the table, not the code, had been filling first |
+| per-instruction data to PSRAM (15.2 B/insn), VGA split at 160 KB (cache 179 KB) | 19.0 | 5 flushes |
+| heat 16, a 512-entry indirect table | 19.85 | |
+| budget test only on backward links | 20.7 | |
+
+- The whole 256 KB of VGA memory in PSRAM broke the HDMI scanout (lines read from PSRAM in the line IRQ miss their deadline). The 160 KB split broke it too, for DOS Doom 1.9: three Mode Y pages of 320x200 end at 190.5 KB (Wolf3D's as well), and the third page's lower rows came from PSRAM. Now: 192 KB in SRAM, and gfx_run() (drivers/vga/gfx_fetch.c) fetches a line in PSRAM by DMA a line ahead (the step between lines predicts it; vblank gives each frame's first line). A line IRQ that runs over makes the next two lines repeat a row, so core 1's loop and its HDMI watchdog still run.
+- Profile at 20 fps (PC sampler, mid-demo): translated code ~50%, fcore ~12% (for ~3% of the instructions: code not yet hot after a flush), cpu_exec1 for HLE traps, IRET, REP string ops ~5%, the dispatcher ~5%, translation ~5%. 39-50 cycles per x86 instruction; 96-97% XIP cache hits.
+- Board-to-board flashes of the same code can differ by ~3% (the flash layout moves; XIP cache conflicts): small changes are measured on qemu (`tools/cpubench/run.sh arm` with a Doom 286 replay), not on the board.
 
 ## The JIT on Doom 286, profiled (2026-11-24, NX at 378 MHz)
 
@@ -154,3 +181,21 @@ What still falls back (`CUR_FLAGS="-DFX16_ENABLE=1 -DFX16_FBSTATS" run.sh bench1
 His murm386 `jit` branch has a region translator, `src/fdos/xlat/`; the design notes are in docs/external/murm386-FDOS-JIT-architecture.md. It compiles hot real-mode loops to Thumb-2 and runs them at 15–60 MIPS, against 2.4–9 for his interpreter. Whole programs don't gain yet: CheckIt v1 gives 3793 Dhrystones with it and 4138 without. It is built on XRIP (pico-286's core), not on our i386.c, so it isn't ported.
 
 His observation that device servicing after every slice costs time was checked here: 8192-instruction slices instead of 4096 gave Doom 286 10.201 fps against 10.140, which is noise. The slice stays at 4096.
+
+### Doom 286's hot code, for the new JIT's code cache (2026-11-29, host)
+
+Measured with the host runner built `-DCPU_HOTMAP=1` (src/hotmap.h: every instruction cpu_exec1 runs, counted by linear address), `HOTMAP_FROM=36 HOTMAP_TO=194` (the timedemo's windows, without the WAD load and the idle prompt), read by `tools/hotmap.py`. Map 11 timedemo, 1205 gametics, 795 M instructions.
+
+| share of the run | distinct instructions | x86 bytes | blocks | x86 bytes in those blocks |
+|---|---|---|---|---|
+| 50% | 273 | 648 | 22 | 750 |
+| 90% | 2,732 | 7,004 | 285 | 6,101 |
+| 99% | 6,594 | 17,652 | 881 | 13,269 |
+| 99.9% | 10,622 | 27,854 | 1,563 | 21,103 |
+
+- **Blocks:** 2,848 in all, 5.3 instructions and 12.5 bytes a block run.
+- **Per 5 M instructions** (1.5 s on the board today, a quarter of a second at 20 MIPS): about 10,000 distinct instructions run (median; 13,800 at most).
+- **Prefixes:** ES: on 6.4% of the instructions, SS: 0.4%, DS: 0.3%, REP 0.06%. Almost no 66h/67h.
+- **Registers by use:** AX, BX, SP, CX, BP, SI, DX, DI.
+- **Instructions:** MOV 38% (r←m 17%, r←r 12.5%, m←r 7%), PUSH 7%, ADD 7%, POP 5%, XOR, CMP, CALL, Jcc, SHL/RCL/RCR/SHR, LEA, XCHG, RETF, LOOP, ENTER/LEAVE, MUL.
+- **For the code cache:** at 4-5 bytes of Thumb-2 per x86 byte, 90% of the time needs about 30 KB of translated code and 99% about 70 KB.

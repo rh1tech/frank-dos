@@ -104,8 +104,15 @@ static uint vga_sm = 0;
 uint8_t text_buffer_sram[80 * 25 * 2] __attribute__((aligned(4)));
 static volatile int update_requested = 0;  // Set by update call
 
-#define GFX_BUFFER_SIZE (256 * 1024)
-uint8_t gfx_buffer[GFX_BUFFER_SIZE] __attribute__((aligned(4)));
+#include "gfx_mem.h"
+#if GFX_SPLIT
+/* (frank-dos: the low 192 KB here, the top 64 KB in PSRAM: gfx_mem.h) */
+uint8_t gfx_buffer[GFX_LO_BYTES] __attribute__((aligned(4)));
+#else
+uint8_t gfx_buffer[GFX_BYTES] __attribute__((aligned(4)));
+#endif
+/* (a line's bytes that cross into GFX_SPLIT's PSRAM part, copied: gfx_run) */
+static uint32_t gfx_line_tmp[96];
 
 // Fast text palette for 2-bit pixel pairs
 static uint16_t *txt_palette_fast; /* [256 * 4], VGA only: from the heap in init_palettes() */
@@ -313,7 +320,7 @@ static void __time_critical_func(render_gfx_line_vga_planar256)(uint32_t line, u
     base &= 0xFFFF;
 
     // base is in dwords; gfx_buffer is bytes, so byte offset = base * 4
-    const uint32_t *src32 = (const uint32_t *)(gfx_buffer + base * 4);
+    const uint32_t *src32 = (const uint32_t *)gfx_run(base * 4, 80 * 4, (uint8_t *)gfx_line_tmp);
     // Select dither phase per scanline
     uint16_t *active_palette = (src_line & 1) ? palette_a : palette_b;
     // 320 pixels -> 80 dwords -> 160 output dwords (640px doubled)
@@ -368,7 +375,7 @@ static void __time_critical_func(render_gfx_line_from_sram)(uint32_t line, uint3
         offset &= 0xFFFF;
 
         // offset is in dwords; gfx_buffer is bytes, so byte offset = offset * 4
-        const uint32_t *src32 = (const uint32_t *)(gfx_buffer + offset * 4);
+        const uint32_t *src32 = (const uint32_t *)gfx_run(offset * 4, 80 * 4, (uint8_t *)gfx_line_tmp);
         // Select dither phase per scanline
         uint16_t *active_palette = (src_line & 1) ? palette_a : palette_b;
         // 320 pixels -> 80 dwords
@@ -571,7 +578,7 @@ static void __time_critical_func(render_gfx_line_ega)(uint32_t line, uint32_t *o
 
     offset &= 0xFFFF;
 
-    const uint32_t *src32 = (const uint32_t *)(gfx_buffer + offset * 4);
+    const uint32_t *src32 = (const uint32_t *)gfx_run(offset * 4, 81 * 4, (uint8_t *)gfx_line_tmp);
     int panning = frame_pixel_panning;
     int shift = panning * 4;
 
@@ -659,8 +666,9 @@ static void __time_critical_func(render_text_line)(uint32_t line, uint32_t *outp
 
     if (char_row < 25) {
         // Use snapped start address for the frame (prevents mid-frame tearing).
-        const uint32_t *base = (const uint32_t *)(gfx_buffer + ((uint32_t)frame_vram_offset << 2));
-        const uint32_t *text_row = base + (char_row * (uint32_t)text_stride_cells);
+        const uint32_t *text_row = (const uint32_t *)gfx_run(((uint32_t)frame_vram_offset << 2) +
+                                                            char_row * (uint32_t)text_stride_cells * 4u,
+                                                            (uint32_t)cols * 4u, (uint8_t *)gfx_line_tmp);
 
         for (int col = 0; col < cols; col++) {
             uint16_t cell = text_row[col];
@@ -1019,6 +1027,7 @@ static void __isr __time_critical_func(dma_handler_vga)(void) {
                     lo = cr[0x0d];
                 } while (hi != cr[0x0c]);
                 frame_vram_offset = (uint16_t)((hi << 8) | lo);
+                gfx_fetch_hint((uint32_t)frame_vram_offset << 2);   /* (its first line, if in PSRAM) */
                 frame_pixel_panning = vga_state->ar[0x13] & 0x07;
                 int lc = (int)cr[0x18]
                        | (((int)cr[0x07] & 0x10) << 4)
@@ -1099,6 +1108,7 @@ void vga_hw_set_boot_output(bool select_vga)
 }
 
 void vga_hw_init(void) {
+    gfx_fetch_init();   /* (lines in PSRAM: gfx_mem.h) */
     for(uint32_t i = 0; i < 256; ++i) {
         spread8_lut[i] = spread8(i);
     }
