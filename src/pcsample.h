@@ -20,8 +20,12 @@
 extern uint32_t ps_hist[PS_BUCKETS];
 /* frank-dos: and the XIP flash (the kernel, the BIOS, the devices), coarser */
 #define PS_FBASE   0x10000000u
+#ifndef PS_FSPAN
 #define PS_FSPAN   0x00200000u          /* 2 MB: FLASH and FLASH_HI's code */
+#endif
+#ifndef PS_FSHIFT
 #define PS_FSHIFT  11                   /* 2 KB buckets = 4 KB histogram */
+#endif
 #define PS_FBUCKETS (PS_FSPAN >> PS_FSHIFT)
 extern uint32_t ps_fhist[PS_FBUCKETS];
 void ps_report(int top);                /* the console's ~C ps~ (~C ps0~: from zero) */

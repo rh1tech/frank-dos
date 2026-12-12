@@ -192,8 +192,24 @@ void dosrt_init(CPU *cpu)
 bool dosrt_active(void) { return depth > 0; }
 
 /* the console's ~C regs~: the kernel's coroutines */
+/* (the kernel's entries since boot, by INT, and INT 21h's by AH: ~C regs) */
+#ifdef FRANK_HOST
+static uint32_t dosrt_nint[256], dosrt_nah[256];
+#else
+static uint32_t dosrt_nint[256] __attribute__((section(".psram_bss"))), dosrt_nah[256] __attribute__((section(".psram_bss")));
+#endif
+
 void dosrt_report(void)
 {
+	printf("dosrt ints:");
+	for (int i = 0; i < 256; i++)
+		if (dosrt_nint[i])
+			printf(" %02x:%lu", i, (unsigned long)dosrt_nint[i]);
+	printf("\ndosrt int21:");
+	for (int i = 0; i < 256; i++)
+		if (dosrt_nah[i])
+			printf(" %02x:%lu", i, (unsigned long)dosrt_nah[i]);
+	printf("\n");
 	printf("dosrt: depth %d native_done %d callbacks:", depth, g_cpu ? g_cpu->native_done : -1);
 	for (bios_callback_params_t *q = cb_head; q; q = q->chain)
 		printf(" %04x:%04x%s(%s)", q->expected_cs, q->expected_ip, q->done ? "*" : "", q->owner ? q->owner : "");
@@ -222,6 +238,9 @@ void dosrt_after_batch(void)
 bool dosrt_int(CPU *cpu, uint8_t n)
 {
 	handler_t h = handlers[n];
+	dosrt_nint[n]++;
+	if (n == 0x21)
+		dosrt_nah[CPU_AH]++;
 	if (!h) {                           /* (no handler: as an IRET) */
 		cpu->next_ip = (uint16_t)(cpu->ip + 4);
 		return true;

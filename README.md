@@ -53,6 +53,21 @@ build-host/frankdos-host -sd DIR -hda hdd1.img -headless -typeat 8 -type 'mapdri
 - The guest RAM is mapped at the same offsets as the board's PSRAM, and the kernel runs on ucontext coroutines.
 - Native applications load as on the board, but their ARM code cannot run on the Mac. `host/ezapp_host.c` stands in for it: it makes the application runtime's calls (`int386()` through the system table) on the application's own stack.
 
+## .FRK sidecars: programs translated on the Mac
+
+jit=4 translates a block only after it has run 16 times, and its SRAM code cache flushes when full. A sidecar removes the translation for one program: the host runner runs the program, translates every block it reaches the way the board would, and writes the result to `NAME.FRK`. Copied next to `NAME.EXE` on the card, it is read into PSRAM when DOS loads the program. When a block gets hot, it is copied from there instead of translated. The hottest blocks, by the host's counts, are copied in at once and stay through the code cache's flushes. Doom 286's timedemo on the M2: 16.7 fps without, 21.2 fps with its sidecar.
+
+```
+tools/frk.py DIR 'cd doom286\rd213{42+12}286 -timedemo demo1\r' D213_286.EXE   # writes DIR/DOOM286/D213_286.FRK
+tools/frk.py DIR 'cd doom286\rd213{42+12}286 -timedemo demo1\r' D213_286.EXE 60 --check
+```
+
+- DIR is booted as C:, so the program must be inside it. The script quits once the program has ended. `build-host-frk/frankdos-host -frk OUT [-frkonly NAME]` does the same by hand, and `-frkcheck` reads a program's sidecar as the board would and compares each block with a fresh translation.
+- On the board, set `jit=4` and `frk=1536` (the store in KB, taken off the guest's RAM; Doom 286's sidecar is 975 KB) in `frankdos.ini`. `frk_pin=50` is the share of the code cache kept for the hottest blocks, `frk_hot=2` how often fcore must reach code that is already translated before it enters it. `~C frk~` shows what was loaded and used, and the last blocks the sidecar lacked.
+- A block is used only if its x86 bytes are still the ones the host saw, so a stale or wrong sidecar costs speed, not correctness. A sidecar made by a different build of the translator is refused (its source hash is in the file).
+- The program may load at another segment on the board. The words DOS relocated, and the MOVWs made from them, are patched for the difference. Blocks that copied a relocated word some other way are used only at the host's load segment.
+- Only real-mode code inside the program's memory block is kept. DOS/4GW programs gain nothing yet.
+
 ## The bench
 
 The console takes these commands (USB CDC, or UART on HID builds):

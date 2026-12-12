@@ -38,6 +38,8 @@ static int cfg_usb_joystick = 0;
 static int cfg_cpu_freq = CPU_CLOCK_MHZ;
 static int cfg_psram_freq = PSRAM_MAX_FREQ_MHZ;
 static int cfg_flash_freq = FLASH_MAX_FREQ_MHZ;
+static int cfg_frk = 0;
+static int cfg_frk_pin = 50, cfg_frk_hot = 2;   /* frank-dos: frk_pin=% of the code cache pinned, frk_hot=fcore's heat (src/frk.h) */          /* frank-dos: frk=KB, the store for .FRK sidecars (jit=4; 0: none) */
 static int cfg_boot_sd = 0;     /* frank-dos: boot=sd, the card's own FAT is C: (no hard disk image) */
 static int cfg_jit = 2;         /* the CPU core (read at boot): 0 classic, 1 the real-mode JIT, 2 the fast loops, 3 the 16-bit block engine, 4 the x86 JIT */
 static int cfg_volume = 15;
@@ -215,6 +217,9 @@ void config_set_psram_freq(int mhz) {
 }
 int config_get_jit(void) { return cfg_jit; }
 int config_get_boot_sd(void) { return cfg_boot_sd; }
+int config_get_frk(void) { return cfg_frk; }
+int config_get_frk_pin(void) { return cfg_frk_pin; }
+int config_get_frk_hot(void) { return cfg_frk_hot; }
 void config_set_jit(int on) {
     if (cfg_jit != on) {
         cfg_jit = on;
@@ -391,7 +396,17 @@ int parse_frank_386_ini(void* user, const char* section,
     // Accept both new and legacy section names
     if (strcmp(section, "frank-386") != 0 && strcmp(section, "murm386") != 0) return 1;
 
-    if (strcmp(name, "boot") == 0) {
+    if (strcmp(name, "frk_pin") == 0) {
+        cfg_frk_pin = atoi(value) < 0 ? 0 : atoi(value) > 90 ? 90 : atoi(value);
+    } else if (strcmp(name, "frk_hot") == 0) {
+        cfg_frk_hot = atoi(value) < 0 ? 0 : atoi(value) > 16 ? 16 : atoi(value);
+    } else if (strcmp(name, "frk") == 0) {
+        cfg_frk = atoi(value);
+        if (cfg_frk < 0)
+            cfg_frk = 0;
+        if (cfg_frk > 4096)
+            cfg_frk = 4096;
+    } else if (strcmp(name, "boot") == 0) {
         cfg_boot_sd = !strcasecmp(value, "sd");
     } else if (strcmp(name, "pcspeaker") == 0) {
         cfg_pcspeaker = atoi(value);

@@ -37,6 +37,33 @@
  */
 #if XJIT_ENABLE
 
+/* XJ_AOT: the host runner's translator, for .FRK sidecars (xj_frk.inc):
+ * nothing translated runs (the host isn't an M33), blocks are made as the
+ * board would make them, with the board's CPU offsets, and kept */
+#ifndef XJ_AOT
+#define XJ_AOT 0
+#endif
+#if XJ_AOT
+static void xj_aot_branch(uint16_t *at, const void *target, bool link);
+static void xj_aot_movw(uint16_t *at, uint16_t boff);
+#define XE_STUB_HOOK(at, target, link) xj_aot_branch(at, target, link)
+/* (room for a whole program: nothing is flushed while it runs) */
+#define XJ_CODE_BYTES (8u << 20)
+#define XJ_BLKS 32768u
+#define XJ_HASH 16384u
+#define XJ_MPOOL 262144u
+#define XJ_CPAGES 1024u
+typedef uint32_t xj_midx;
+#else
+typedef uint16_t xj_midx;
+#endif
+/* (the M33's barrier after code is patched; nothing on the host) */
+#if defined(__arm__)
+#define XJ_SYNC() __asm volatile ("dsb\n\tisb" ::: "memory")
+#else
+#define XJ_SYNC() __asm volatile ("" ::: "memory")
+#endif
+
 #include "xjit/xj_emit.h"
 #include "xjit/xj_decode.h"
 
@@ -65,8 +92,12 @@
 #ifndef XJ_CODE_BYTES
 #define XJ_CODE_BYTES (60u * 1024u)
 #endif
+#ifndef XJ_BLKS
 #define XJ_BLKS   4096u          /* (Doom 286: 1024 filled the table before the code cache) */
+#endif
+#ifndef XJ_HASH
 #define XJ_HASH   4096u
+#endif
 /* forward links past the budget test (xj_go): the instruction count is
  * then a lower bound (the board; tools/cpubench compares exact counts) */
 #ifndef XJ_LINK_FREE
@@ -104,7 +135,9 @@ struct xj_heat { uint16_t tag; uint8_t runs, n; };
 /* Each translated instruction's halfword (its code's halfwords, then
  * XM_* | its length), read only on the ways out of a block's middle: in
  * PSRAM, xj_mpool from xj_mstart[the block's index], not in the cache. */
+#ifndef XJ_MPOOL
 #define XJ_MPOOL 16384u
+#endif
 #if EXEC1_OVERLAY
 /* (the board: in PSRAM under the kernel's data, taken off the guest's
  * memory at boot, as jit16.inc's store: xj_psram_init) */
@@ -125,11 +158,14 @@ void xj_psram_init(void *at)
 #else
 static struct xj_heat xj_heat[XJ_HEAT];
 static struct xj_blk xj_blks[XJ_BLKS];
-static uint16_t xj_hash[XJ_HASH], xj_mstart[XJ_BLKS], xj_mpool[XJ_MPOOL], xj_pnext[XJ_BLKS], xj_blen[XJ_BLKS];
+static uint16_t xj_hash[XJ_HASH], xj_mpool[XJ_MPOOL], xj_pnext[XJ_BLKS], xj_blen[XJ_BLKS];
+static xj_midx xj_mstart[XJ_BLKS];
 #endif
+#if !XJ_AOT
 _Static_assert(sizeof(struct xj_blk) * XJ_BLKS + 2 * XJ_HASH + sizeof(struct xj_heat) * XJ_HEAT +
 	       2 * XJ_BLKS + 2 * XJ_MPOOL + 4 * XJ_BLKS <= XJ_PSRAM_BYTES,
 	       "xjit: its PSRAM (jit16.h's XJ_PSRAM_BYTES)");
+#endif
 static unsigned xj_mfree;               /* xj_mpool's next */
 static uint16_t XJ_DATA(code) xj_code[XJ_CODE_BYTES / 2] __attribute__((aligned(4)));
 
@@ -150,7 +186,7 @@ static uint32_t xj_gen;                 /* flushes so far */
 static bool xj_on;                      /* the variant is in SRAM (or no overlay) */
 static void xj_release(void);
 static bool xj_used;                    /* blocks exist: guest writes are checked */
-bool xj_bypass;                         /* (tools/cpubench's replay: cpu_exec1 alone, to compare) */
+bool xj_bypass = XJ_AOT;                /* (tools/cpubench's replay: cpu_exec1 alone, to compare; the host runner: never) */
 /* where a block's code is: its instructions' bytes, decoded (false: not
  * plain memory, cpu_exec1's) */
 static inline const uint8_t *xj_code_at(CPUI386 *cpu, uint32_t lin)
@@ -183,7 +219,9 @@ uint32_t xj_stat_blocks, xj_stat_flushes, xj_stat_interp, xj_stat_inval, xj_stat
  * 64-byte pieces that hold it: a store elsewhere on such a page (data next
  * to code: dhry's globals, Wolf3D's) takes the slow way but drops nothing.
  * Open addressing on the page number; full: the cache goes. */
+#ifndef XJ_CPAGES
 #define XJ_CPAGES 128u
+#endif
 /* (page + 1, 0: free; the 64-byte pieces with code, by bit; the blocks that
  * begin in the page, chained by xj_pnext) */
 struct xj_cpage { uint32_t page; uint32_t lo, hi; uint16_t head, pad; };
@@ -227,7 +265,23 @@ enum { XF_EXIT = 1, XF_FAULT, XF_MFAULT, XF_SMC, XF_BUDGET };
 enum { F_CF = 1, F_PF = 2, F_AF = 4, F_ZF = 8, F_SF = 16, F_OF = 32, F_ALL = 63,
        F_NZCV = F_CF | F_ZF | F_SF | F_OF };
 
+#include "xjit/xj_abi.h"
+#if XJ_AOT
+/* (the board's offsets: the host's CPUI386 has 64-bit pointers) */
+static int xj_board_off(size_t h)
+{
+	if (h < offsetof(CPUI386, fpu))
+		return (int)h;
+	if (h >= offsetof(CPUI386, seg) && h < offsetof(CPUI386, seg) + sizeof(((CPUI386 *)0)->seg))
+		return (int)(h - offsetof(CPUI386, seg)) + XJB_SEG;
+	if (h >= offsetof(CPUI386, xj_budget))
+		return (int)(h - offsetof(CPUI386, xj_budget)) + XJB_XJ;
+	return (int)h;          /* (the stubs': not kept) */
+}
+#define XJ_OFF(field) xj_board_off(offsetof(CPUI386, field))
+#else
 #define XJ_OFF(field) ((int)offsetof(CPUI386, field))
+#endif
 
 static inline uint16_t xj_mode(CPUI386 *cpu)
 {
@@ -264,10 +318,34 @@ static inline void xj_flags_out(CPUI386 *cpu)
 
 /* ---- the cache ---- */
 
+#if XJ_AOT
+static void xj_aot_reset(void);
+#endif
+/* (a sidecar's pinned blocks go back in before the next block is made:
+ * xj_frk.inc's frk_prefill) */
+static bool frk_refill;
+/* The pinned blocks stay through a flush: blocks [1, xj_keep_n), their
+ * code up to xj_keep_free. Their links into what goes are undone first:
+ * each was noted (xj_link_note) with the halfwords it replaced, in
+ * xj_keep_log (the sidecar's store, PSRAM; two words a link). */
+static unsigned xj_keep_n, xj_keep_mfree, xj_keep_nlog, xj_keep_cap;
+static uint16_t *xj_keep_free;
+static uint32_t *xj_keep_log;
+static bool xj_keep_lost;               /* (the log overflowed: the next flush is a whole one) */
+static CPUI386 *xj_cpu;                 /* (xj_translate's, for the kept blocks' code pages) */
+uint32_t xj_stat_kflush;
+uint32_t xj_stat_hot[3];                /* (xj_hot_code: found, found empty, not found) */
+static void xj_flush_keep(void);
+
 /* (out of line, in flash: the jit=1 variant's jit_flush calls it, and one
  * overlay variant mustn't reach into another) */
 static void __attribute__((noinline)) xj_flush(void)
 {
+	if (xj_keep_n > 1 && !xj_keep_lost && xj_cpu) {
+		xj_flush_keep();
+		return;
+	}
+	xj_keep_n = 0;
 	if (xj_hash)
 		memset(xj_hash, 0, XJ_HASH * sizeof *xj_hash);
 	memset(xj_indt, 0, sizeof xj_indt);
@@ -284,6 +362,10 @@ static void __attribute__((noinline)) xj_flush(void)
 #if FCORE_ENABLE
 	fc_wslow = false;
 #endif
+#if XJ_AOT
+	xj_aot_reset();
+#endif
+	frk_refill = true;
 	xj_stat_flushes++;
 }
 
@@ -340,14 +422,21 @@ static bool xj_code_mark(CPUI386 *cpu, uword lin, uword len)
 			c = &xj_cpages[i];
 			*c = (struct xj_cpage){ page + 1, 0, 0, 0, 0 };
 			xj_ncpages++;
-#if FCORE_ENABLE
-			fc_wslow = true;        /* (fcore's stores: through the TLB from now on) */
-#endif
-			/* (stores there take the slow way from now on) */
-			struct tlb_entry *e = &cpu->tlb.tab[page % tlb_size];
-			if (e->lpgno == page)
-				e->wtag = -1;
 		}
+		/* Stores there take the slow way from now on: on every page
+		 * this code is on, not only a page new to the table. A page
+		 * whose blocks writes have all killed counts as having none
+		 * (xj_page_marked), so its TLB entry may have been refilled
+		 * with a write tag since; code translated there again must
+		 * take it back, or stores reach that code unseen and its
+		 * stale translation runs (Wolf3D: patching its scalers and
+		 * its jump opcodes, stripes, then a far call into data) */
+#if FCORE_ENABLE
+		fc_wslow = true;        /* (fcore's stores: through the TLB) */
+#endif
+		struct tlb_entry *e = &cpu->tlb.tab[page % tlb_size];
+		if (e->lpgno == page)
+			e->wtag = -1;
 		unsigned k = a >> 6 & 63;
 		if (k < 32)
 			c->lo |= 1u << k;
@@ -377,7 +466,7 @@ static void xj_kill(struct xj_blk *bk)
 	xj_buf b = { p, p + 5, false };
 	xe_bl(&b, xj_leave);
 	xj_emit_exit_data(&b, XE_LINK, 2, bk->lin - bk->csbase);
-	__asm volatile ("dsb\n\tisb" ::: "memory");
+	XJ_SYNC();
 	for (unsigned i = 0; i < XJ_IND; i++)
 		if (xj_indt[i].code == ((uintptr_t)e | 1))
 			xj_indt[i].mode = 0;
@@ -568,8 +657,10 @@ static uint16_t *xj_mem_stub(xj_buf *b, bool st, bool pm, int seg, int size, uin
 	}
 	xe_ldst(b, LS_LDR, R2, R12, XJ_OFF(tlb.tab));
 	xe_ubfx(b, R3, A, 12, 9);
+#if !XJ_AOT
 	_Static_assert(tlb_size == 512 && (sizeof(struct tlb_entry) == 32 || sizeof(struct tlb_entry) == 28),
 		       "xjit: the TLB's shape");
+#endif
 	xe_dpr(b, DP_ADD, false, R2, R2, R3, SH_LSL, 5);
 	if (sizeof(struct tlb_entry) == 28)     /* (32 - 4 a page: the board's, without fastloop_m33.S's padding) */
 		xe_dpr(b, DP_SUB, false, R2, R2, R3, SH_LSL, 2);
@@ -713,7 +804,9 @@ static void xj_init(void)
 		_Static_assert((XJ_IND & (XJ_IND - 1)) == 0, "xjit: the indirect table's size");
 		xe_ubfx(&b, R3, R3, 0, __builtin_ctz(XJ_IND));
 		xe_movi(&b, LR, (uint32_t)(uintptr_t)xj_indt);
+#if !XJ_AOT
 		_Static_assert(sizeof(struct xj_ind) == 16, "xjit: the indirect table's entries");
+#endif
 		xe_dpr(&b, DP_ADD, false, LR, LR, R3, SH_LSL, 4);
 		xe_ldst(&b, LS_LDR, R3, LR, offsetof(struct xj_ind, lin));
 		xe_dpr(&b, DP_EOR, false, R3, R3, R2, SH_LSL, 0);
@@ -755,6 +848,21 @@ static void xj_init(void)
 	xj_align(&b);
 
 	xj_stubs_end = b.p;
+#if XJ_AOT
+	if (getenv("FRK_DEBUG")) {
+		printf("xj: stubs %u bytes; ld/st %u..%u, push %u, pop %u, rmseg %u, ind %u, budget %u\n",
+		       (unsigned)(2 * (xj_stubs_end - xj_code)), (unsigned)(2 * (xj_ld[0][0][0] - xj_code)),
+		       (unsigned)(2 * (xj_stm[5][2] - xj_code)), (unsigned)(2 * (xj_push[0][0][0] - xj_code)),
+		       (unsigned)(2 * (xj_pop[0][0][0] - xj_code)), (unsigned)(2 * (xj_rmseg_stub[0] - xj_code)),
+		       (unsigned)(2 * (xj_ind[0] - xj_code)), (unsigned)(2 * (xj_budget - xj_code)));
+		/* (FRK_STUBS=FILE: the stubs' code, for objdump -b binary -Mforce-thumb) */
+		FILE *f = getenv("FRK_STUBS") ? fopen(getenv("FRK_STUBS"), "wb") : NULL;
+		if (f) {
+			fwrite(xj_code, 2, xj_stubs_end - xj_code, f);
+			fclose(f);
+		}
+	}
+#endif
 	xj_flush();
 }
 
@@ -809,6 +917,13 @@ typedef struct {
 	uint8_t live;           /* the flags read after the instruction (F_*) */
 	uint8_t meta;           /* the instruction's XM_* */
 	bool eam;               /* its memory operand's offset isn't masked to 16 bits: the stubs do it (xg_eam) */
+#ifdef XJ_DEBUG_IND
+	uint32_t dbg_lin;       /* (the instruction's linear address) */
+#endif
+#if XJ_AOT
+	int8_t rwhich;          /* its relocated word (a segment) is its imm (1) or imm2 (2): xg_movimm's MOVW */
+	uint16_t roff;          /* (that word's byte in the block's x86 bytes) */
+#endif
 } xj_tr;
 
 static void xj_emit_exit_data(xj_buf *b, int kind, int aux, uint32_t eip)
@@ -851,6 +966,11 @@ static void xj_emit_link(xj_tr *t, uint32_t eip)
 static void xj_emit_ind(xj_tr *t)
 {
 	xj_canon(t);
+#ifdef XJ_DEBUG_IND
+	/* (the instruction's own linear address, for xj_go's ring) */
+	xe_movi(&t->b, R2, t->dbg_lin);
+	xe_ldst(&t->b, LS_STR, R2, R12, XJ_OFF(xj_tmp));
+#endif
 	xe_bw(&t->b, xj_ind[t->mode & 7]);
 }
 
@@ -865,6 +985,68 @@ static void xj_emit_interp(xj_tr *t, const xj_insn *d)
 }
 
 #include "xjit/xj_gen.inc"
+
+/* the sidecars (.FRK): their board side (frk_pull) and host side */
+static bool xj_ends(const xj_insn *d);
+static int xj_block_len(CPUI386 *cpu, uint32_t lin, uint32_t csbase, uint16_t mode);
+static struct xj_blk *xj_translate(CPUI386 *cpu, uint32_t lin, uint32_t csbase, uint16_t mode);
+static inline struct xj_blk *xj_find(uint32_t lin, uint32_t csbase, uint16_t mode);
+#include "frk.h"
+#include "xjit/xj_frk.inc"
+
+/* a link at site to tgt is about to be patched: from a kept block to one
+ * that goes with the next flush, it is noted to be undone then */
+static inline void xj_link_note(uint16_t *site, const uint16_t *tgt)
+{
+	if (!xj_keep_n || site >= xj_keep_free || tgt < xj_keep_free)
+		return;
+	if (xj_keep_nlog >= xj_keep_cap) {
+		xj_keep_lost = true;
+		return;
+	}
+	xj_keep_log[2 * xj_keep_nlog] = (uint32_t)(site - xj_code);
+	xj_keep_log[2 * xj_keep_nlog++ + 1] = site[0] | (uint32_t)site[1] << 16;
+}
+
+/* the flush that keeps the pinned blocks (xj_flush's): their links out
+ * undone, the tables rebuilt for them */
+static void __attribute__((noinline)) xj_flush_keep(void)
+{
+	for (unsigned i = 0; i < xj_keep_nlog; i++) {
+		uint16_t *site = xj_code + xj_keep_log[2 * i];
+		site[0] = (uint16_t)xj_keep_log[2 * i + 1];
+		site[1] = (uint16_t)(xj_keep_log[2 * i + 1] >> 16);
+	}
+	xj_keep_nlog = 0;
+	XJ_SYNC();
+	memset(xj_hash, 0, XJ_HASH * sizeof *xj_hash);
+	memset(xj_indt, 0, sizeof xj_indt);
+#if FCORE_ENABLE
+	memset(fc_hott, 0, sizeof fc_hott);
+#endif
+	memset(xj_cpages, 0, sizeof xj_cpages);
+	xj_ncpages = 0;
+	for (unsigned i = 1; i < xj_keep_n; i++) {
+		struct xj_blk *bk = &xj_blks[i];
+		if (bk->mode == XJ_DEAD || !bk->ninsn)
+			continue;
+		unsigned h = xj_hashof(bk->lin);
+		bk->hnext = xj_hash[h];
+		xj_hash[h] = i;
+		if (!xj_code_mark(xj_cpu, bk->lin, xj_blen[i]))
+			continue;       /* (can't be: they fitted before) */
+		struct xj_cpage *c = xj_cpage_find(bk->lin >> 12);
+		xj_pnext[i] = c->head;
+		c->head = i;
+	}
+	xj_nblks = xj_keep_n;
+	xj_mfree = xj_keep_mfree;
+	xj_free = xj_keep_free;
+	xj_gen++;
+	xj_used = true;
+	xj_stat_flushes++;
+	xj_stat_kflush++;
+}
 
 /* the instruction ends the block (after it: a transfer of control) */
 static bool xj_ends(const xj_insn *d)
@@ -927,13 +1109,32 @@ static int xj_block_len(CPUI386 *cpu, uint32_t lin, uint32_t csbase, uint16_t mo
 	return n;
 }
 
+static struct xj_blk *xj_translate_blk(CPUI386 *cpu, uint32_t lin, uint32_t csbase, uint16_t mode);
+
+/* the block at lin, made now (NULL: the cache went, or there's none to make) */
 static struct xj_blk *xj_translate(CPUI386 *cpu, uint32_t lin, uint32_t csbase, uint16_t mode)
+{
+	if (xj_nblks >= XJ_BLKS || xj_free + 2048 > xj_code + XJ_CODE_BYTES / 2)
+		xj_flush();
+	xj_cpu = cpu;
+#if !XJ_AOT
+	/* (the cache went: the sidecar's hottest come back first. Here, not in
+	 * xj_translate_blk: its frame and core 0's 2 KB stack) */
+	if (frk_refill)
+		frk_prefill(cpu);
+#endif
+	return xj_translate_blk(cpu, lin, csbase, mode);
+}
+
+static struct xj_blk *__attribute__((noinline)) xj_translate_blk(CPUI386 *cpu, uint32_t lin, uint32_t csbase,
+								  uint16_t mode)
 {
 	if (xj_nblks >= XJ_BLKS || xj_free + 2048 > xj_code + XJ_CODE_BYTES / 2)
 		xj_flush();
 	struct xj_blk *bk = &xj_blks[xj_nblks];
 	*bk = (struct xj_blk){ lin, csbase, (uint16_t)(xj_free - xj_code), 0, mode, 0, 0,
 			       (uint8_t)((xj_free - xj_code) >> 16) };
+	uint32_t bytes = 0;
 	/* code written over again and again (DOS Doom's drawers patch their
 	 * own instructions): an empty block, the interpreter's from now on */
 	{
@@ -945,6 +1146,21 @@ static struct xj_blk *xj_translate(CPUI386 *cpu, uint32_t lin, uint32_t csbase, 
 			goto done;
 		}
 	}
+#if !XJ_AOT
+	/* the program's sidecar has it: copied, not translated */
+	if (frk_n) {
+		int r = frk_pull(cpu, bk, lin, csbase, mode, &bytes);
+		if (r < 0)
+			return NULL;    /* (the cache went: as below) */
+		if (r > 0)
+			goto commit;
+		frk_stat_fresh++;
+		if (frk_miss) {
+			frk_miss[2 * (frk_nmiss % FRK_MISS)] = lin;
+			frk_miss[2 * (frk_nmiss++ % FRK_MISS) + 1] = csbase;
+		}
+	}
+#endif
 	const bool code32 = mode & 1;
 	const uint32_t ipmask = code32 ? 0xffffffffu : 0xffff;
 	uint32_t eip0 = lin - csbase;
@@ -952,7 +1168,7 @@ static struct xj_blk *xj_translate(CPUI386 *cpu, uint32_t lin, uint32_t csbase, 
 	bool native[XJ_MAXI];
 	uint8_t live[XJ_MAXI + 1], use[XJ_MAXI], def[XJ_MAXI];
 	int n = 0;
-	uint32_t eip = eip0, bytes = 0;
+	uint32_t eip = eip0;
 	while (n < XJ_MAXI) {
 		const uint8_t *p = xj_code_at(cpu, csbase + eip);
 		if (!p)
@@ -999,6 +1215,10 @@ static struct xj_blk *xj_translate(CPUI386 *cpu, uint32_t lin, uint32_t csbase, 
 	bk->code = (uint16_t)(t.b.p - xj_code);
 	bk->code_hi = (uint8_t)((t.b.p - xj_code) >> 16);
 	/* the budget: leave before the block if it hasn't room for all of it */
+#if XJ_AOT
+	xj_aot_begin();
+	uint32_t boff = 0;
+#endif
 	xe_bl(&t.b, xj_budget);
 	xe16(&t.b, n);
 	bk->ehw = t.b.p - xj_entry(bk);
@@ -1009,12 +1229,22 @@ static struct xj_blk *xj_translate(CPUI386 *cpu, uint32_t lin, uint32_t csbase, 
 		t.eam = false;
 		t.live = live[i + 1];
 		t.meta = ins[i].len | (t.cinv ? 0 : XM_CNORM);
+#ifdef XJ_DEBUG_IND
+		t.dbg_lin = csbase + t.eip;
+#endif
+#if XJ_AOT
+		xj_aot_insn(&t, &ins[i], csbase + t.eip, boff, native[i]);
+		boff += ins[i].len;
+#endif
 		if (native[i])
 			ended = xj_emit_insn(&t, &ins[i]);
 		else {
 			xj_emit_interp(&t, &ins[i]);
 			ended = false;
 		}
+#if XJ_AOT
+		xj_aot_insn_done(&t);
+#endif
 		int hw = t.b.p - start;
 		if (hw > 255) {         /* (the per-instruction byte: never so long) */
 			t.b.over = true;
@@ -1054,6 +1284,10 @@ static struct xj_blk *xj_translate(CPUI386 *cpu, uint32_t lin, uint32_t csbase, 
 		printf(" %02x", live[i]);
 	printf("\n");
 #endif
+#if XJ_AOT
+	xj_aot_end(cpu, bk, bytes);
+#endif
+commit:
 	/* its code's pieces: stores there take the slow way */
 	if (!xj_code_mark(cpu, lin, bytes)) {
 		xj_flush();
@@ -1109,6 +1343,44 @@ static int xj_where(const uint16_t *pc, struct xj_blk **bkp)
 	}
 	return -1;
 }
+
+#ifdef XJ_DEBUG_IND
+/* (the dispatcher's last exits: the instruction an indirect one came from,
+ * the site, where it went; ~C xjring) */
+#define XJ_RING 64u
+struct xj_ring { uint32_t src, site, cs, ip, kind; };
+static struct xj_ring xj_ring[XJ_RING] XJ_PSRAM;
+static uint32_t xj_ring_n;
+/* (the restarts from a block's middle: the block, the instruction there, its bytes) */
+#define XJ_RST 32u
+struct xj_rst { uint32_t blk, lin, idx, flag; uint8_t b[6]; };
+static struct xj_rst xj_rst[XJ_RST] XJ_PSRAM;
+static uint32_t xj_rst_n;
+void xj_ring_print(void)
+{
+	printf("xjrst: %lu restarts\n", (unsigned long)xj_rst_n);
+	for (unsigned k = 0; k < XJ_RST; k++) {
+		const struct xj_rst *e = &xj_rst[(xj_rst_n + k) & (XJ_RST - 1)];
+		if (!e->lin)
+			continue;
+		printf("xjrst %s block %05lx insn %lu at %05lx: %02x %02x %02x %02x %02x %02x\n",
+		       e->flag == XF_SMC ? "SMC   " : "MFAULT", (unsigned long)e->blk, (unsigned long)e->idx,
+		       (unsigned long)e->lin, e->b[0], e->b[1], e->b[2], e->b[3], e->b[4], e->b[5]);
+	}
+	for (unsigned k = 0; k < XJ_RING; k++) {
+		const struct xj_ring *e = &xj_ring[(xj_ring_n + k) & (XJ_RING - 1)];
+		if (!e->site)
+			continue;
+		struct xj_blk *at = NULL;
+		int i = xj_where((const uint16_t *)(uintptr_t)e->site - 1, &at);
+		printf("xjring %s from %05lx (site in block %05lx insn %d) to %04lx:%04lx\n",
+		       e->kind == XE_LINK ? "link" : e->kind >= 8 ? (e->kind == 8 + XF_SMC ? "SMC restart" : "MFAULT restart") : "ind ",
+		       (unsigned long)e->src, at ? (unsigned long)at->lin : 0ul, i, (unsigned long)e->cs, (unsigned long)e->ip);
+	}
+}
+#else
+void xj_ring_print(void) {}
+#endif
 
 /* ---- the dispatcher ---- */
 
@@ -1257,11 +1529,12 @@ interp1:		/* one instruction in cpu_exec1 */
 			struct xj_blk *to = xj_find(csbase + eip, csbase, mode);
 			if (to && to->ninsn && gen == xj_gen) {
 				uint16_t *site = (uint16_t *)r - aux;
+				xj_link_note(site, xj_entry(to));
 				if (site[1] & 0x1000)           /* (the BL: a B.W now) */
 					xe_bw_at(site, xj_entry(to), false);
 				else
 					xe_bcondw_at(site, site[0] >> 6 & 15, xj_entry(to));
-				__asm volatile ("dsb\n\tisb" ::: "memory");
+				XJ_SYNC();
 				xj_stat_link++;
 			}
 		}
@@ -1279,8 +1552,24 @@ static uint16_t *xj_hot_code(CPUI386 *cpu, uint32_t lin, uint32_t csbase, uint16
 	if (!xj_mode_ok(cpu))
 		return NULL;
 	struct xj_blk *bk = xj_find(lin, csbase, mode);
-	if (!bk)
+	xj_stat_hot[bk ? bk->ninsn ? 0 : 1 : 2]++;
+#if XJ_AOT
+	/* (made and counted; fcore goes on running the code) */
+	if (!bk) {
 		bk = xj_translate(cpu, lin, csbase, mode);
+		if (bk && bk->ninsn) {
+			xj_aot[bk - xj_blks].runs++;
+			xj_aot_succ(cpu, bk);
+		}
+	} else if (bk->ninsn)
+		xj_aot[bk - xj_blks].runs++;
+	return NULL;
+#endif
+	if (!bk) {
+		if (!frk_hot_enough(lin, csbase, mode))
+			return NULL;
+		bk = xj_translate(cpu, lin, csbase, mode);
+	}
 	return bk && bk->ninsn ? xj_entry(bk) : NULL;
 }
 
@@ -1344,6 +1633,14 @@ static int XJ_FUNC(xj_go)(CPUI386 *cpu, uint16_t *code, int *left)
 			*left -= ran > 0 ? ran : 0;
 			cpu->next_ip = eip;
 			cpu->ip = eip;
+#ifdef XJ_DEBUG_IND
+			{
+				struct xj_rst *e = &xj_rst[xj_rst_n++ & (XJ_RST - 1)];
+				const uint8_t *p = cpu->phys_mem + at->csbase + eip;
+				*e = (struct xj_rst){ at->lin, at->csbase + eip, (uint32_t)i, flag,
+						      { p[0], p[1], p[2], p[3], p[4], p[5] } };
+			}
+#endif
 			if (flag == XF_MFAULT)
 				return -1;
 			/* (into translated code: those blocks went (xj_slow_st); the
@@ -1357,53 +1654,85 @@ static int XJ_FUNC(xj_go)(CPUI386 *cpu, uint16_t *code, int *left)
 			cpu->next_ip = x->eip_lo | (uint32_t)x->eip_hi << 16;
 		else
 			xj_stat_ind++;
+#ifdef XJ_DEBUG_IND
+		{
+			struct xj_ring *e = &xj_ring[xj_ring_n++ & (XJ_RING - 1)];
+			*e = (struct xj_ring){ kind == XE_LINK ? 0 : cpu->xj_tmp, (uint32_t)(uintptr_t)r,
+					       cpu->seg[SEG_CS].sel, cpu->next_ip, kind };
+		}
+#endif
 		if (!xj_mode_ok(cpu))
 			return 0;
 		uint32_t csbase = cpu->seg[SEG_CS].base, lin = csbase + cpu->next_ip;
 		uint16_t mode = xj_mode(cpu);
-		struct xj_blk *to = xj_find(lin, csbase, mode);
-		if (to && !to->ninsn)
-			return 0;       /* (the interpreter's: xj_translate said so) */
-		if (!to) {
-			/* (not translated: its heat, as at fcore's branches) */
-			if (!fc_heat_run(lin))
-				return 0;
-			uint32_t gen = xj_gen;
-			to = xj_translate(cpu, lin, csbase, mode);
-			if (!to || !to->ninsn)
-				return 0;
-			fc_hott[FC_HOTI(lin)] = (struct fc_hot){ lin, csbase, mode, 0, xj_entry(to) };
-			if (gen != xj_gen) {
-				code = xj_entry(to);    /* (a full cache went: no site to patch) */
-				continue;
+		/* (fcore's table of entries first, in SRAM: the block table is
+		 * PSRAM's and its lookup flash's, 2% of Doom 286's time) */
+		struct fc_hot *fh = &fc_hott[FC_HOTI(lin)];
+		uint16_t *tcode;
+		unsigned tehw;
+		if (fh->lin == lin && fh->csb == csbase && fh->mode == mode && fh->code) {
+			tcode = fh->code;
+			tehw = fh->pad;
+		} else {
+			struct xj_blk *to = xj_find(lin, csbase, mode);
+			if (to && !to->ninsn)
+				return 0;       /* (the interpreter's: xj_translate said so) */
+			if (!to) {
+				/* (not translated: its heat, as at fcore's branches. A
+				 * sidecar's blocks too: taken at once, they filled the code
+				 * cache with the whole program, 308 flushes a demo) */
+				if (!fc_heat_run(lin) || !frk_hot_enough(lin, csbase, mode))
+					return 0;
+				uint32_t gen = xj_gen;
+				to = xj_translate(cpu, lin, csbase, mode);
+				if (!to || !to->ninsn)
+					return 0;
+				fc_hott[FC_HOTI(lin)] = (struct fc_hot){ lin, csbase, mode, to->ehw, xj_entry(to) };
+				if (gen != xj_gen) {
+					code = xj_entry(to);    /* (a full cache went: no site to patch) */
+					continue;
+				}
 			}
+			tcode = xj_entry(to);
+			tehw = to->ehw;
+			*fh = (struct fc_hot){ lin, csbase, mode, (uint16_t)tehw, tcode };
 		}
 		if (kind == XE_LINK) {
 			uint16_t *site = (uint16_t *)r - aux;
 			/* (forward in the cache: past the target's budget test.
 			 * Every loop has a link backward, which counts; the
 			 * blocks a forward link enters run uncounted) */
-			uint16_t *tgt = xj_entry(to);
+			uint16_t *tgt = tcode;
 			if (XJ_LINK_FREE && tgt > site)
-				tgt += to->ehw;
+				tgt += tehw;
+			xj_link_note(site, tgt);
 			if (site[1] & 0x1000)
 				xe_bw_at(site, tgt, false);
 			else
 				xe_bcondw_at(site, site[0] >> 6 & 15, tgt);
-			__asm volatile ("dsb\n\tisb" ::: "memory");
+			XJ_SYNC();
 			xj_stat_link++;
 		} else {
 			struct xj_ind *e = &xj_indt[(lin ^ lin >> 8) & (XJ_IND - 1)];
-			*e = (struct xj_ind){ lin, csbase, (uintptr_t)xj_entry(to) | 1, mode + 1u };
+			*e = (struct xj_ind){ lin, csbase, (uintptr_t)tcode | 1, mode + 1u };
 		}
-		code = xj_entry(to);
+		code = tcode;
 	}
 }
 #endif
 
+/* (the console's ~C xjoff: everything translated goes, kept blocks too) */
+void xj_flush_all(void)
+{
+	xj_keep_n = 0;
+	if (xj_stubs_end)
+		xj_flush();
+}
+
 /* the variant leaves SRAM (cpui386_select_core): its stubs go with it */
 static void xj_release(void)
 {
+	xj_keep_n = 0;
 	xj_used = false;
 	xj_ncpages = 0;
 	xj_stubs_end = NULL;
@@ -1436,4 +1765,18 @@ static void jit_flush(void)
 }
 #endif
 
+#else
+/* (no translator: no sidecars) */
+#include "frk.h"
+void frk_init(void *store, uint32_t bytes) { (void)store; (void)bytes; }
+bool frk_wanted(void) { return false; }
+void frk_reloc_reset(void) {}
+void frk_reloc(uint32_t lin) { (void)lin; }
+void frk_attach(uint16_t psp, uint16_t paras, int kind, uint32_t ident, const char *name,
+		frk_read_fn rd, void *ctx, uint32_t fsize)
+{
+	(void)psp; (void)paras; (void)kind; (void)ident; (void)name; (void)rd; (void)ctx; (void)fsize;
+}
+void frk_exit(uint16_t psp) { (void)psp; }
+void frk_print(void) {}
 #endif

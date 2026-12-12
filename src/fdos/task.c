@@ -43,6 +43,7 @@ extern volatile uint32_t dos_diag_kernel_code;
 #include "psram_layout.h"
 #include "psram_alloc.h"
 #include "dosrt.h"
+#include "../frk.h"
 
 /*
  * Keep this dependency narrow.  Including ../pc.h here pulls host stdio
@@ -4479,6 +4480,7 @@ static void exec_release_child(UWORD child_psp_seg)
   if (term_exit_type != 3) {
     int i;
     UWORD maxfiles = fdos_psp_max_files(child_psp_seg);
+    frk_exit(child_psp_seg);
     for(i=0;i<maxfiles;i++) DosClose(i);
     FcbCloseAll();
     fdos_native_span_release_owner(child_psp_seg);
@@ -5385,14 +5387,92 @@ STATIC int ExecMemAlloc(UWORD size, seg * para, UWORD * asize)
   return rc;
 }
 
+/* ---- the program's sidecar, NAME.FRK next to it (src/frk.h) ---- */
+
+/* (frk_read_fn: through the kernel's file calls, so any drive will do) */
+static int task_frk_read(void *ctx, uint32_t off, void *dst, uint32_t n)
+{
+  COUNT fd = *(COUNT *)ctx;
+  BYTE *out = (BYTE *)dst;
+
+  if (SftSeek(fd, (LONG)off, SEEK_SET) < SUCCESS)
+    return -1;
+  while (n) {
+    UWORD chunk = (UWORD)min(n, (uint32_t)sizeof(((struct dos_data *)0)->PriPathBuffer));
+    if (DosRWSft(fd, chunk, ELF_SCRATCH_FAR, XFR_READ) != chunk)
+      return -1;
+    dos_api_memcpy(out, ElfScratch, chunk);
+    out += chunk;
+    n -= chunk;
+  }
+  return 0;
+}
+
+/* a CRC-32 of n bytes of guest memory at lin */
+static uint32_t task_frk_crc(uint32_t crc, uint32_t lin, uint32_t n)
+{
+  crc = ~crc;
+  while (n--) {
+    crc ^= pload8(lin++);
+    for (int k = 0; k < 8; k++)
+      crc = crc >> 1 ^ (0xedb88320u & -(crc & 1));
+  }
+  return ~crc;
+}
+
+/* the program at psp is loaded (not yet started): its sidecar, if there
+   is one, for the translator. The name's extension becomes .FRK, written
+   into SecPathBuffer (the EXE header there is used up by now). */
+static void task_frk_attach(dos_far_ptr namep, UWORD psp, int kind, uint32_t ident)
+{
+  char name[128];
+  int n = 0, dot = -1;
+  long openresult;
+
+  if (!frk_wanted())
+    return;
+  {
+    uint32_t at = task_guest_linear(namep);
+    for (; n < (int)sizeof(name) - 5; n++) {
+      name[n] = (char)pload8(at + n);
+      if (!name[n])
+        break;
+      if (name[n] == '.')
+        dot = n;
+      else if (name[n] == '\\' || name[n] == '/' || name[n] == ':')
+        dot = -1;
+    }
+    name[n] = 0;
+  }
+  {
+    const UWORD paras = pload16(task_guest_seg_linear((UWORD)(psp - 1)) + 3);
+    int m = dot >= 0 ? dot : n, k;
+    for (k = 0; k < m; k++)
+      pstore8(task_sec_path_linear + k, (UBYTE)name[k]);
+    for (int j = 0; j < 5; j++)
+      pstore8(task_sec_path_linear + m + j, (UBYTE)".FRK"[j]);
+    if ((openresult = DosOpenSft(task_sec_path_far(0), O_LEGACY | O_OPEN | O_RDONLY, 0)) < SUCCESS) {
+      frk_attach(psp, paras, kind, ident, name, NULL, NULL, 0);
+      return;
+    }
+    {
+      COUNT ffd = (COUNT)(openresult & 0xffff);
+      frk_attach(psp, paras, kind, ident, name, task_frk_read, &ffd, SftGetFsize(ffd));
+      DosCloseSft(ffd, FALSE);
+    }
+  }
+}
+
 COUNT DosComLoader(dos_far_ptr namep, exec_blk * exp, COUNT mode, COUNT fd)
 {
+  ULONG frk_size = 0;
   UWORD mem;
   UWORD env = 0, asize = 0;
 
   {
     UWORD com_size;
     ULONG com_size_long = SftGetFsize(fd);
+    frk_size = com_size_long;
 
     /* max 64K - 256 bytes stack - 256 bytes PSP */
     com_size = ((UWORD) min(com_size_long, 0xfe00u) >> 4) + 0x10;
@@ -5481,6 +5561,10 @@ COUNT DosComLoader(dos_far_ptr namep, exec_blk * exp, COUNT mode, COUNT fd)
     exp->exec.stack = MK_FP(mem, asize);
     exp->exec.start_addr = MK_FP(mem, 0x100);
     pstore16(task_guest_seg_linear(mem) + asize, 0);
+    if (frk_wanted())
+      task_frk_attach(namep, mem, 1,
+                      task_frk_crc(0, task_guest_seg_linear(mem) + 0x100,
+                                   frk_size < 256 ? (uint32_t)frk_size : 256u) ^ (uint32_t)frk_size);
     load_transfer(mem, exp, fcbcode, mode);
   }
   return SUCCESS;
@@ -5491,6 +5575,9 @@ COUNT DosExeLoader(dos_far_ptr namep, exec_blk * exp, COUNT mode, COUNT fd)
   UWORD mem, env = 0, start_seg, asize = 0;
   UWORD exe_size;
   UWORD image_size;
+  /* (the sidecar's check that it is this program's: before the buffer goes) */
+  const uint32_t frk_ident =
+      frk_wanted() ? task_frk_crc(0, task_sec_path_linear, sizeof(exe_header)) : 0;
 
   image_size = (EXE_U16(exPages) << 5) - EXE_U16(exHeaderSize);
 
@@ -5593,6 +5680,7 @@ COUNT DosExeLoader(dos_far_ptr namep, exec_blk * exp, COUNT mode, COUNT fd)
     COUNT i;
 
     SftSeek(fd, (LONG) EXE_U16(exRelocTable), SEEK_SET);
+    frk_reloc_reset();
     for (i = 0; i < EXE_U16(exRelocItems); i++)
     {
       uint32_t spot;
@@ -5622,6 +5710,7 @@ COUNT DosExeLoader(dos_far_ptr namep, exec_blk * exp, COUNT mode, COUNT fd)
         spot = task_guest_linear(
             MK_FP((UWORD)(reloc_seg + start_seg), reloc_off));
         pstore16(spot, (UWORD)(pload16(spot) + start_seg));
+        frk_reloc(spot);
       }
     }
   }
@@ -5642,6 +5731,8 @@ COUNT DosExeLoader(dos_far_ptr namep, exec_blk * exp, COUNT mode, COUNT fd)
     fcbcode = patchPSPGuest(mem - 1, env, exp, namep);
     exp->exec.stack = MK_FP(EXE_U16(exInitSS) + start_seg, EXE_U16(exInitSP));
     exp->exec.start_addr = MK_FP(EXE_U16(exInitCS) + start_seg, EXE_U16(exInitIP));
+    if (frk_wanted())
+      task_frk_attach(namep, mem, 0, frk_ident);
     load_transfer(mem, exp, fcbcode, mode);
   }
   return SUCCESS;

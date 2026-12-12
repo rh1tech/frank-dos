@@ -52,6 +52,49 @@ where they end. Doom 286 map 11 timedemo, 1205 gametics each:
 - A DMA prefetch of scanout lines from PSRAM, and an XIP-stream one, both lost the HDMI sync while core 0 kept the QSPI busy: what's displayed must stay in SRAM (the split at 192 KB).
 - Board-to-board flashes of the same code can differ by ~3% (the flash layout moves; XIP cache conflicts): small changes are measured on qemu (`tools/cpubench/run.sh arm` with a Doom 286 replay), not on the board.
 
+## jit=4 and Wolf3D: two fixes (2026-12-01)
+
+- **Stale translations (stripes, then a freeze).** Wolf3D patches its own code all the time: a RETF into a compiled scaler per sprite column, jump opcodes in its ray caster. Since c47f2c1 a write kills only the blocks it overlaps, and a page whose blocks are all gone counts as having no code, so a TLB refill may give it a write tag again. When code was translated on that page again, xj_code_mark set the 64-byte pieces' bits but reset the write tag only for a page new to its table: stores reached the new code the fast way, unseen, and its stale translation ran. Columns came out wrong (stripes), and in the end ScalePost's far call read its pointer two bytes off (0104:4D60, data) and the game spun on #UD. Now every page xj_code_mark touches gets its write tag dropped. Writes seen as stores into translated code went from ~100 to ~300 a run; the demo plays clean.
+- **The blinking last line.** Wolf3D's Mode Y pages are 80x208 bytes apart, so its third page (8200h) ends at 192.5 KB, past the VGA memory's 192 KB in SRAM: its last line and a half came from PSRAM, read in the scanout's line IRQ, late. The SRAM part is 193 KB now (1 KB from the jit=4 code cache, XJ_CODE_BYTES=142336). Line 199 dark in 0 of 120 frames (was ~18).
+- How it was found: tools/cpubench's replay (snapshots from the host runner, now with a periodic IRQ 0: REPLAY_IRQ) ran clean, the board froze; `~C xjoff MASK` (instruction groups back to cpu_exec1) narrowed it to far transfers and the stack; an XJ_DEBUG_IND build's `~C xjring` (the dispatcher's last indirect exits and mid-block restarts) and `~C peek` of the scaler table showed the misaligned read.
+
+## .FRK sidecars (2026-11-30)
+
+Doom 286's timedemo recorded on the host runner (`tools/frk.py`, 15 s):
+
+| | |
+|---|---|
+| blocks | 4096 (2921 run, the rest the branches not taken and the code after CALLs) |
+| x86 instructions | 21,481 |
+| file | 627 KB |
+| blocks usable only at the host's load segment | 7 |
+
+`-frkcheck` read it back as the board does. At the same load segment all 4096 blocks were identical to fresh translations. With a 4 KB resident program loaded first, so the program sat at another segment, 4089 were identical and the 7 above were left out.
+
+On the M2 (jit=4, the same firmware for all runs; the card's Doom 286 loads at another segment than the host's, 205 blocks patched):
+
+| Run | fps | What happened |
+|---|---|---|
+| no store (frk=0) | 17.03, 17.01 | |
+| frk=1024, sidecar blocks taken at once on a block's exit | 15.01 | the whole program's code went into the 141 KB cache: 308 flushes, 438,839 blocks |
+| frk=1024, sidecar blocks taken once hot (16 runs, as translations) | **18.69, 18.67** | 60 flushes; 68,212 of 84,885 blocks from the sidecar |
+
+So the gain is the translator's time (+10%). The cache is what limits jit=4: blocks still have to earn their place in it.
+
+Then, the same firmware for each pair of runs:
+
+| Step | fps | What it changed |
+|---|---|---|
+| no store | 16.67 | |
+| as above | 18.6 | |
+| the hottest blocks pinned, put back after each flush (frk_pin=50, frk_hot=2) | 19.63 | 75 flushes, each copying 62 KB back from PSRAM |
+| pinned blocks stay through a flush (their links out undone) | 20.14 | 20,520 blocks still missing from the sidecar |
+| the host follows successors 12 steps, not 1 (6593 blocks, 975 KB) | **21.18** | 4,079 missing |
+
+frk_pin 35..60 and frk_hot 2..4 all give 21 ±0.3; frk_hot=16 loses a fps, frk_pin=70 two. Looking up exit targets in fcore's SRAM table before the block table changed nothing.
+
+Profile at 21 fps (PC sampler, 50 cycles per x86 instruction): translated blocks 18%, the memory, stack and indirect-jump stubs 30%, fcore 12% (for 4.3% of the instructions, 3.2M rare ones through cpu_exec1 in flash), the sidecar's copies and lookups (frk_pull, memcpy from PSRAM, xj_find, the code pages) about 8%, the kernel, the SD card and the rest the remainder. XIP cache: 96.7% hits, 1M misses a second.
+
 ## The JIT on Doom 286, profiled (2026-11-24, NX at 378 MHz)
 
 Map 11 timedemo: the interpreter gets 4.770 fps, the JIT 3.664 fps.

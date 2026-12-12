@@ -42,11 +42,61 @@ static inline int xj_shcount(const xj_insn *d)
 #define XJ_NATIVE_XCHGM 1
 #endif
 
+/* (a debugging aid, ~C xjoff MASK: instruction groups left to cpu_exec1,
+ * to find which translation a program's misbehaviour comes from) */
+enum { XO_STR = 1, XO_XCHGM = 2, XO_FAR = 4, XO_STACK = 8, XO_CALL = 16, XO_SHIFT = 32, XO_MUL = 64,
+       XO_SETCC = 128, XO_JCC = 256, XO_MEM = 512, XO_ALU = 1024, XO_MOV = 2048, XO_ALL = 1u << 31 };
+uint32_t xj_off;
+
+static bool xj_native_group_off(const xj_insn *d)
+{
+	const uint32_t m = xj_off;
+	if (m & XO_ALL)
+		return true;
+	if ((m & XO_MEM) && d->mem)
+		return true;
+	switch (d->op) {
+	case 0xa4 ... 0xa7: case 0xaa ... 0xad:
+		return m & XO_STR;
+	case 0x86: case 0x87:
+		return (m & XO_XCHGM) && d->mem;
+	case 0x9a: case 0xea: case 0xca: case 0xcb: case 0x8e: case 0x07: case 0x1f: case 0x1a1: case 0x1a9:
+	case 0xc4: case 0xc5:
+		return m & XO_FAR;
+	case 0x50 ... 0x5f: case 0x68: case 0x6a: case 0x06: case 0x0e: case 0x16: case 0x1e: case 0x1a0: case 0x1a8:
+	case 0xc8: case 0xc9:
+		return m & XO_STACK;
+	case 0xe8: case 0xc2: case 0xc3:
+		return m & XO_CALL;
+	case 0xc0: case 0xc1: case 0xd0: case 0xd1:
+		return m & XO_SHIFT;
+	case 0x1af: case 0x69: case 0x6b:
+		return m & XO_MUL;
+	case 0xf6: case 0xf7:
+		return (m & XO_MUL) && d->reg >= 4;
+	case 0x190 ... 0x19f: case 0x1b6: case 0x1b7: case 0x1be: case 0x1bf:
+		return m & XO_SETCC;
+	case 0x70 ... 0x7f: case 0x180 ... 0x18f: case 0xe2: case 0xe3: case 0xe9: case 0xeb:
+		return m & XO_JCC;
+	case 0xff:
+		return d->reg == 6 ? (m & XO_STACK) : d->reg >= 2 ? (m & (d->reg & 1 ? XO_FAR : XO_CALL)) : (m & XO_ALU);
+	case 0x00 ... 0x05: case 0x08 ... 0x0d: case 0x10 ... 0x15: case 0x18 ... 0x1d:
+	case 0x20 ... 0x25: case 0x28 ... 0x2d: case 0x30 ... 0x35: case 0x38 ... 0x3d:
+	case 0x80 ... 0x85: case 0xa8: case 0xa9: case 0x40 ... 0x4f: case 0xfe:
+		return m & XO_ALU;
+	case 0x88 ... 0x8d: case 0xa0 ... 0xa3: case 0xb0 ... 0xbf: case 0xc6: case 0xc7: case 0x90 ... 0x99:
+		return m & XO_MOV;
+	}
+	return false;
+}
+
 static bool xj_native_ok(const xj_insn *d, uint16_t mode)
 {
 	const bool pm = mode & 4, code32 = mode & 1;
 	const int nat = code32 ? 4 : 2;         /* the code's own operand size */
 	if (d->rep || d->lock || d->unknown)
+		return false;
+	if (xj_off && xj_native_group_off(d))
 		return false;
 	switch (d->op) {
 	case 0x00 ... 0x05: case 0x08 ... 0x0d: case 0x10 ... 0x15: case 0x18 ... 0x1d:
@@ -209,6 +259,25 @@ static uint8_t xj_exit_live(CPUI386 *cpu, uint32_t csbase, uint32_t fall, const 
 }
 
 /* ---- operands ---- */
+
+/* rd = an immediate the instruction carries (which: 1 its imm, 2 its imm2;
+ * 0 one it computed). Under XJ_AOT a relocated word there (a segment the
+ * loader patched) is a MOVW, noted for the board's loader to patch again
+ * for its load segment (xj_frk.inc) */
+static void xg_movimm(xj_tr *t, int rd, uint32_t v, int which)
+{
+#if XJ_AOT
+	if (which && t->rwhich == which && v <= 0xffff) {
+		xj_aot_movw(t->b.p, t->roff);
+		xe_movw(&t->b, rd, v);
+		t->rwhich = 0;
+		return;
+	}
+#else
+	(void)which;
+#endif
+	xe_movi(&t->b, rd, v);
+}
 
 static inline int xg_szi(int size)
 {
@@ -1231,12 +1300,12 @@ static bool xj_emit_insn(xj_tr *t, const xj_insn *d)
 		int size = d->op & 1 ? osz : 8;
 		if (d->mem) {
 			xg_eam(t, d, R1);
-			xe_movi(b, R0, d->imm);
+			xg_movimm(t, R0, d->imm, 1);
 			xg_st(t, d->seg, size);
 		} else if (size == 32)
 			xe_movi(b, RG(d->rm), d->imm);
 		else {
-			xe_movi(b, R0, d->imm);
+			xg_movimm(t, R0, d->imm, 1);
 			xg_wr(t, d->rm, size, R0);
 		}
 		return false;
@@ -1249,7 +1318,7 @@ static bool xj_emit_insn(xj_tr *t, const xj_insn *d)
 		if (osz == 32)
 			xe_movi(b, RG(d->op & 7), d->imm);
 		else {
-			xe_movi(b, R0, d->imm);
+			xg_movimm(t, R0, d->imm, 1);
 			xg_wr(t, d->op & 7, 16, R0);
 		}
 		return false;
@@ -1412,7 +1481,7 @@ static bool xj_emit_insn(xj_tr *t, const xj_insn *d)
 		xg_wr(t, d->op & 7, osz, R0);
 		return false;
 	case 0x68: case 0x6a:
-		xe_movi(b, R0, d->op == 0x6a ? (uint32_t)(int8_t)d->imm : d->imm);
+		xg_movimm(t, R0, d->op == 0x6a ? (uint32_t)(int8_t)d->imm : d->imm, d->op == 0x68);
 		xg_push(t, osz);
 		return false;
 	case 0x06: case 0x0e: case 0x16: case 0x1e: case 0x1a0: case 0x1a8: {
@@ -1574,12 +1643,12 @@ static bool xj_emit_insn(xj_tr *t, const xj_insn *d)
 	}
 	case 0x9a:                      /* CALL ptr16:16 (real mode) */
 		xg_push_far(t, next);
-		xe_movi(b, R0, d->imm2);
+		xg_movimm(t, R0, d->imm2, 2);
 		xg_rmseg(t, XS_CS);
 		xj_emit_link(t, d->imm & 0xffff);
 		return true;
 	case 0xea:                      /* JMP ptr16:16 (real mode) */
-		xe_movi(b, R0, d->imm2);
+		xg_movimm(t, R0, d->imm2, 2);
 		xg_rmseg(t, XS_CS);
 		xj_emit_link(t, d->imm & 0xffff);
 		return true;

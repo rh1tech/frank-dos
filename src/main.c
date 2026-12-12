@@ -29,6 +29,7 @@
 
 #include "board_config.h"
 #include "jit16.h"
+#include "frk.h"
 #include "gfx_mem.h"
 #include "psram_init.h"
 #if USB_CDC_CONSOLE
@@ -1415,8 +1416,10 @@ static bool init_emulator(void) {
         config.mem_size -= JIT_STORE_BYTES;
 #endif
 #if XJIT_ENABLE && EXEC1_OVERLAY
+    /* (jit=4 with frk=KB: the .FRK sidecars' store under the block table, src/frk.h) */
+    const uint32_t frk_bytes = config_get_jit() == 4 ? ((uint32_t)config_get_frk() + 63u) / 64u * 65536u : 0;
     if (config_get_jit() == 4)
-        config.mem_size -= XJ_PSRAM_BYTES;
+        config.mem_size -= XJ_PSRAM_BYTES + frk_bytes;
 #endif
     pc = pc_new(vga_redraw, platform_poll, NULL, NULL, &config);
 #if JIT16 && !CPU_XLAT
@@ -1426,6 +1429,15 @@ static bool init_emulator(void) {
 #if XJIT_ENABLE && EXEC1_OVERLAY
     if (config_get_jit() == 4)
         xj_psram_init((uint8_t *)PSRAM_BASE_ADDR + (8u << 20) - FDOS_ARENA_BYTES - GFX_PSRAM_BYTES - XJ_PSRAM_BYTES);
+    if (frk_bytes) {
+        frk_init((uint8_t *)PSRAM_BASE_ADDR + (8u << 20) - FDOS_ARENA_BYTES - GFX_PSRAM_BYTES - XJ_PSRAM_BYTES - frk_bytes,
+                 frk_bytes);
+        extern uint8_t frk_pin_pct, frk_hot;
+        frk_pin_pct = (uint8_t)config_get_frk_pin();
+        frk_hot = (uint8_t)config_get_frk_hot();
+        DBG_PRINT("CPU: %lu KB for .FRK sidecars, %u%% of the code cache pinned, hot at %u\n",
+                  (unsigned long)(frk_bytes / 1024), frk_pin_pct, frk_hot);
+    }
 #endif
     dosrt_psram_init();
     if (!pc) {
@@ -1652,6 +1664,25 @@ static void console_cmd(char *line) {
         int n = atoi(line + 6);
         fc_hot_runs = n < 0 ? 0 : n > 254 ? 254 : n;  /* (the count is 8 bits, 255 its last) */
         printf("xjhot %u\n", fc_hot_runs);
+    }
+    else if (sscanf(line, "xjoff %x", &(unsigned){0}) == 1) {   /* jit=4: instruction groups left to cpu_exec1 (xj_gen.inc's XO_*) */
+        extern uint32_t xj_off;
+        extern void xj_flush_all(void);
+        xj_off = (uint32_t)strtoul(line + 6, NULL, 16);
+        xj_flush_all();
+        printf("xjoff %lx\n", (unsigned long)xj_off);
+    }
+    else if (!strcmp(line, "xjring")) {          /* jit=4 debug builds (XJ_DEBUG_IND): the dispatcher's last exits */
+        extern void xj_ring_print(void);
+        xj_ring_print();
+    }
+    else if (!strcmp(line, "frk")) {             /* jit=4: the program's .FRK sidecar */
+        frk_print();
+    }
+    else if (sscanf(line, "frkpin %d", &(int){0}) == 1) {   /* the cache's % pinned (from the next program) */
+        extern uint8_t frk_pin_pct;
+        frk_pin_pct = (uint8_t)atoi(line + 7);
+        printf("frkpin %u\n", frk_pin_pct);
     }
     else if (!strcmp(line, "xjzero")) {          /* jit=4: its counters from 0 (not "jit0": that is "jit %d") */
         extern uint32_t xj_stat_blocks, xj_stat_flushes, xj_stat_interp, xj_stat_inval, xj_stat_enter,

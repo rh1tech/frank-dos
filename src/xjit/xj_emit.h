@@ -101,6 +101,14 @@ static inline void xe_movt(xj_buf *b, int rd, uint32_t imm16)
 	     (imm16 >> 8 & 7) << 12 | rd << 8 | (imm16 & 0xff));
 }
 
+/* a MOVW's immediate, rewritten in place */
+static inline void xe_movw_at(uint16_t *at, uint32_t imm16)
+{
+	int rd = at[1] >> 8 & 15;
+	at[0] = 0xF240 | (imm16 >> 11 & 1) << 10 | (imm16 >> 12 & 15);
+	at[1] = (imm16 >> 8 & 7) << 12 | rd << 8 | (imm16 & 0xff);
+}
+
 /* Rd = v, flags untouched */
 static inline void xe_movi(xj_buf *b, int rd, uint32_t v)
 {
@@ -326,9 +334,16 @@ static inline bool xe_room(xj_buf *b, int halfwords)
 	return false;
 }
 
+/* (XJ_AOT, the desktop's translator: every branch to a stub is noted, for
+ * the board to aim it at its own stubs: src/xjit/xj_frk.inc) */
+#ifndef XE_STUB_HOOK
+#define XE_STUB_HOOK(at, target, link) ((void)0)
+#endif
+
 static inline void xe_bw(xj_buf *b, const void *target)
 {
 	if (xe_room(b, 2)) {
+		XE_STUB_HOOK(b->p, target, false);
 		xe_bw_at(b->p, target, false);
 		b->p += 2;
 	}
@@ -337,6 +352,7 @@ static inline void xe_bw(xj_buf *b, const void *target)
 static inline void xe_bl(xj_buf *b, const void *target)
 {
 	if (xe_room(b, 2)) {
+		XE_STUB_HOOK(b->p, target, true);
 		xe_bw_at(b->p, target, true);
 		b->p += 2;
 	}

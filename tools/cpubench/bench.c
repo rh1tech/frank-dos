@@ -681,7 +681,25 @@ extern int arm_fopen(const char *path);
 extern unsigned arm_fread(int h, void *buf, unsigned n);
 extern void arm_fclose(int h);
 static int r_stop;
+#ifdef REPLAY_IRQ
+/* (REPLAY_IRQ=N: IRQ 0 every N steps of 16384 instructions, at the same
+ * instruction in both runs; the BIOS traps a guest's handler chains to
+ * are no-ops, as an IRET) */
+static int r_pic(void *pic) { (void)pic; return 8; }
+static bool r_trap(CPUI386 *cpu)
+{
+	uint32_t at = cpu->seg[1].base + cpu->ip;
+	unsigned id = cpu->phys_mem[at + 2] | cpu->phys_mem[at + 3] << 8;
+	if (id < 0x40) {
+		cpu->next_ip = cpu->ip + 4;
+		return true;
+	}
+	r_stop = 1;
+	return false;
+}
+#else
 static bool r_trap(CPUI386 *cpu) { (void)cpu; r_stop = 1; return false; }
+#endif
 
 static CPUI386 *r_cpu(uint8_t *m, uint32_t size, const uint32_t *h, const void *fpu)
 {
@@ -705,6 +723,9 @@ static CPUI386 *r_cpu(uint8_t *m, uint32_t size, const uint32_t *h, const void *
 	cpu->cr0 = h[15];
 	cpu->hle_trap = r_trap;
 	cpu->exc_hook = exc_hook;
+#ifdef REPLAY_IRQ
+	cb->pic_read_irq = r_pic;
+#endif
 	return cpu;
 }
 
@@ -716,8 +737,17 @@ static void r_run(CPUI386 *cpu)
 	r_stop = 0;
 	g_exc = -1;
 	long c0 = cpui386_get_cycle(cpu);
+#ifdef REPLAY_IRQ
+	long steps = 0;
+	while (!r_stop && g_exc < 0 && cpui386_get_cycle(cpu) - c0 < REPLAY_LIMIT) {
+		if (++steps % REPLAY_IRQ == 0)
+			cpu->intr = true;
+		cpui386_step(cpu, 1 << 14);
+	}
+#else
 	while (!r_stop && !cpu->halt && g_exc < 0 && cpui386_get_cycle(cpu) - c0 < REPLAY_LIMIT)
 		cpui386_step(cpu, 1 << 14);
+#endif
 }
 
 static void replay(const char *dir)
@@ -750,6 +780,12 @@ static void replay(const char *dir)
 			extern bool xj_bypass;
 			xj_bypass = v == 1;
 #endif
+#if FCORE_ENABLE
+			/* (and fcore, which would run the translator under it: the
+			 * second run is cpu_exec1 alone) */
+			extern bool fc_bypass;
+			fc_bypass = v == 1;
+#endif
 			CPUI386 *cpu = r_cpu(v ? mb : ma, size, h, fpubuf);
 			uint64_t t0 = now_ns();
 			r_run(cpu);
@@ -763,6 +799,29 @@ static void replay(const char *dir)
 			cpui386_delete(cpu);
 		}
 		int same = !memcmp(st[0], st[1], sizeof st[0]) && !memcmp(ma, mb, size);
+		if (!same) {
+			/* (what differs: the state's words, the first bytes of memory) */
+			static const char *const nm[14] = { "eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi",
+							    "flags", "ip", "next_ip", "cr2", "exc", "halt" };
+			for (int i = 0; i < 14; i++)
+				if (st[0][i] != st[1][i])
+					printf("  %s %08x / %08x\n", nm[i], (unsigned)st[0][i], (unsigned)st[1][i]);
+			/* (the ranges that differ, merged across gaps under 16 bytes) */
+			int shown = 0;
+			for (uint32_t a = 0; a < size && shown < 60; a++)
+				if (ma[a] != mb[a]) {
+					uint32_t e = a, n = 0;
+					for (uint32_t b = a; b < size && b < e + 16; b++)
+						if (ma[b] != mb[b]) {
+							e = b;
+							n++;
+						}
+					printf("  mem %05x-%05x (%u bytes differ) first %02x / %02x\n", (unsigned)a, (unsigned)e,
+					       (unsigned)n, ma[a], mb[a]);
+					shown++;
+					a = e;
+				}
+		}
 		printf("R %d %s: %ld insns, stop %d/%d exc %d/%d eip %08x/%08x, M33 insns per insn %.1f / %.1f\n", k,
 		       same ? "same" : "DIFF", n[1], stop[0], stop[1], exc[0], exc[1], (unsigned)st[0][10], (unsigned)st[1][10],
 		       n[0] ? (double)ns[0] / n[0] : 0.0, n[1] ? (double)ns[1] / n[1] : 0.0);

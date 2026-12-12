@@ -358,6 +358,12 @@ static uint16_t FC_DATA(heat) fc_heat[FC_HEAT];
 /* one more run of lin: true when it's hot (the count starts again) */
 static inline __attribute__((always_inline)) bool fc_heat_run(uword lin)
 {
+#if XJ_AOT
+	/* (the host runner's sidecars: every target, counted exactly by
+	 * xj_hot_code; two that share a slot here would keep each other out) */
+	(void)lin;
+	return true;
+#endif
 	uint16_t *c = &fc_heat[FC_HEATI(lin)], t = FC_HEATT(lin);
 	if ((*c & 0xff00u) != t) {
 		*c = t | 1;

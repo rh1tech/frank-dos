@@ -5,6 +5,14 @@
  *
  *   frankdos-host [-sd DIR] [-hda IMG] [-hdb IMG] [-fda IMG] [-fdb IMG] [-sdboot]
  *                 [-type TEXT] [-typeat SECONDS] [-shot FILE.ppm SECONDS] [-headless]
+ *                 [-quitat SECONDS] [-frk DIR] [-frkonly NAME] [-frkcheck]
+ *
+ * -frk DIR: each program DOS loads is run by the second core (src/fcore)
+ * and its blocks translated to Thumb-2 as the board's jit=4 would; when it
+ * ends (or at "frk", or on quitting) they go to DIR/NAME.FRK, the sidecar
+ * to copy next to NAME.EXE on the card (src/xjit/xj_frk.inc). -frkonly
+ * NAME: that program's only, and the runner quits once it is written. -frkcheck: a program's NAME.FRK next to it is
+ * read as the board would, and each block made now compared with it.
  *
  * DIR stands in for the SD card (default ./sd); the images are under DIR/386,
  * as on a card set up for frank-386. stdin takes the firmware's console
@@ -23,6 +31,7 @@
 #include <unistd.h>
 
 #include "pc.h"
+#include "frk.h"
 #include "i8042.h"
 #include "pcspk.h"
 #include "adlib.h"
@@ -262,10 +271,12 @@ static void console_line(char *line)
 		printf(save_ppm(line + 5) ? "shot: cannot write %s\n" : "shot: %s\n", line + 5);
 	} else if (!strncmp(line, "snap ", 5)) {
 		printf(save_snap(line + 5) ? "snap: cannot write %s\n" : "snap: %s\n", line + 5);
+	} else if (!strcmp(line, "frk")) {        /* the sidecar being recorded, written now */
+		frk_host_finish();
 	} else if (!strcmp(line, "quit")) {
 		quit = 1;
 	} else if (n) {
-		printf("commands: type TEXT, mouse DX DY BUTTONS, screen, regs, shot FILE.ppm, snap FILE, quit\n");
+		printf("commands: type TEXT, mouse DX DY BUTTONS, screen, regs, shot FILE.ppm, snap FILE, frk, quit\n");
 	}
 	fflush(stdout);
 }
@@ -290,7 +301,7 @@ int main(int argc, char **argv)
 {
 	const char *img[4] = { NULL, NULL, NULL, NULL };    /* fda fdb hda hdb */
 	const char *type = NULL, *shot = NULL;
-	double shot_s = 0, type_s = 0;
+	double shot_s = 0, type_s = 0, quit_s = 0;
 	int headless = 0, sdboot = 0;
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "-sd") && i + 1 < argc) host_sd_root = argv[++i];
@@ -303,12 +314,20 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "-shot") && i + 2 < argc) { shot = argv[++i]; shot_s = atof(argv[++i]); }
 		else if (!strcmp(argv[i], "-headless")) headless = 1;
 		else if (!strcmp(argv[i], "-sdboot")) sdboot = 1;
+		else if (!strcmp(argv[i], "-quitat") && i + 1 < argc) quit_s = atof(argv[++i]);
+		else if (!strcmp(argv[i], "-frk") && i + 1 < argc) frk_rec_dir = argv[++i];
+		else if (!strcmp(argv[i], "-frkonly") && i + 1 < argc) frk_rec_only = argv[++i];
+		else if (!strcmp(argv[i], "-frkcheck")) frk_check_on = true;
 		else {
 			fprintf(stderr, "usage: %s [-sd DIR] [-hda IMG] [-hdb IMG] [-fda IMG] [-fdb IMG]"
-				" [-type TEXT] [-typeat SECONDS] [-shot FILE.ppm SECONDS] [-headless]\n", argv[0]);
+				" [-type TEXT] [-typeat SECONDS] [-shot FILE.ppm SECONDS] [-headless]"
+				" [-quitat SECONDS] [-frk DIR] [-frkonly NAME] [-frkcheck]\n", argv[0]);
 			return 2;
 		}
 	}
+	/* (sidecars: the second core runs, the translator makes blocks beside it) */
+	extern bool fc_bypass;
+	fc_bypass = !frk_wanted();
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK);
 
@@ -401,6 +420,8 @@ int main(int argc, char **argv)
 			type_text(type);
 			type = NULL;
 		}
+		if ((quit_s > 0 && now - t0 >= (uint64_t)(quit_s * 1e6)) || frk_written)
+			break;
 		if (shot && now - t0 >= (uint64_t)(shot_s * 1e6)) {
 			save_ppm(shot);
 			printf("shot: %s\n", shot);
@@ -435,6 +456,7 @@ int main(int argc, char **argv)
 		SDL_RenderCopy(ren, tex, NULL, NULL);
 		SDL_RenderPresent(ren);
 	}
+	frk_host_finish();
 	if (audio)
 		SDL_CloseAudioDevice(audio);
 	SDL_Quit();

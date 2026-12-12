@@ -99,5 +99,11 @@ add_executable(frankdos-host
     ${CMAKE_CURRENT_LIST_DIR}/coro_host.c)
 target_include_directories(frankdos-host PRIVATE ${COMMON_INCS} ${SDL2_INCLUDE_DIRS})
 target_compile_definitions(frankdos-host PRIVATE ${COMMON_DEFS})
+# the second core and the x86 -> Thumb-2 translator, for .FRK sidecars
+# (src/xjit/xj_frk.inc): -frk DIR records them, -frkcheck checks them;
+# without either the classic interpreter runs, as before
+include(${TOP}/src/xjit/xj_hash.cmake)
+set_source_files_properties(${TOP}/src/i386.c PROPERTIES COMPILE_DEFINITIONS
+    "FCORE_ENABLE=1;XJIT_ENABLE=1;XJ_AOT=1;XJ_SRC_HASH=${XJ_SRC_HASH}")
 target_compile_options(frankdos-host PRIVATE ${COMMON_WARN})
 target_link_libraries(frankdos-host PRIVATE fdos ${SDL2_LIBRARIES} m)

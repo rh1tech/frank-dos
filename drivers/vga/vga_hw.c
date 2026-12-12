@@ -106,7 +106,7 @@ static volatile int update_requested = 0;  // Set by update call
 
 #include "gfx_mem.h"
 #if GFX_SPLIT
-/* (frank-dos: the low 192 KB here, the top 64 KB in PSRAM: gfx_mem.h) */
+/* (frank-dos: the low 193 KB here, the rest in PSRAM: gfx_mem.h) */
 uint8_t gfx_buffer[GFX_LO_BYTES] __attribute__((aligned(4)));
 #else
 uint8_t gfx_buffer[GFX_BYTES] __attribute__((aligned(4)));
