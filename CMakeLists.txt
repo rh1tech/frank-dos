@@ -95,8 +95,19 @@ add_custom_command(
             ${CMAKE_CURRENT_LIST_DIR}/src/hle/rom_layout.h
     COMMENT "Assembling the BIOS ROM")
 
+# the system diskette: floppy/ as A: in the firmware, and FRANKDOS.IMG for the card
+file(GLOB FLOPPY_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_LIST_DIR}/floppy/*)
+set(FLOPPY_S ${CMAKE_BINARY_DIR}/gen/floppy_rom.S)
+add_custom_command(
+    OUTPUT ${FLOPPY_S} ${CMAKE_BINARY_DIR}/FRANKDOS.IMG
+    COMMAND python3 ${CMAKE_CURRENT_LIST_DIR}/tools/mkfloppy.py ${CMAKE_CURRENT_LIST_DIR}/floppy
+            ${CMAKE_BINARY_DIR}/FRANKDOS.IMG ${FLOPPY_S}
+    DEPENDS ${CMAKE_CURRENT_LIST_DIR}/tools/mkfloppy.py ${FLOPPY_FILES}
+    COMMENT "Making the system diskette")
+
 add_executable(frank_dos
     src/main.c
+    ${FLOPPY_S}
     src/board_io.c
     src/video_out.c
     src/audio.c
@@ -118,6 +129,7 @@ add_executable(frank_dos
     src/stubs_rp2350.c
     src/diskui.c
     src/config_save.c
+    src/wallclock.c     # the date and time: the board's clock chip, the card
     src/cxx_nothrow.cpp
     src/ui/setup.c
     src/ui/welcome.c

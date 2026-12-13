@@ -310,6 +310,13 @@ static void __time_critical_func(osd_render_line)(uint32_t line, uint8_t *output
         const uint32_t pair[4] = { bg << 4 | bg, fg << 4 | bg, bg << 4 | fg, fg << 4 | fg };
         out[col] = pair[g & 3] | pair[(g >> 2) & 3] << 8 | pair[(g >> 4) & 3] << 16 | pair[g >> 6] << 24;
     }
+    /* the cursor: VGA's underline (lines 14-15), 262 ms on, 262 ms off */
+    const int cx = osd_cursor_x;
+    if (cx >= 0 && cx < OSD_COLS && char_row == (uint32_t)osd_cursor_y && glyph_line >= 14 &&
+        ((time_us_32() >> 18) & 1)) {
+        const uint32_t fg = row_data[cx * 2 + 1] & 0x0f;
+        out[cx] = (fg << 4 | fg) * 0x01010101u;
+    }
 }
 
 /* CGA 320x200x4: two bits a pixel, even lines at 0, odd at 2000h (odd/even) */

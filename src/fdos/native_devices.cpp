@@ -7,6 +7,9 @@ extern "C" {
 }
 #include "guest_ref.hpp"
 #include "native_devices.h"
+extern "C" {
+#include "wallclock.h"
+}
 
 using fdos_guest::dhdr_ref;
 using fdos_guest::request_ref;
@@ -33,6 +36,19 @@ __attribute__((always_inline)) inline void rq_error(request_ref &rq, UBYTE err)
 
 static BYTE con_scan_code;
 UWORD DaysSinceEpoch = 0;
+/* Init_clk_driver's: DOS's clock set from the BIOS's, not the other way
+ * (its time goes in before its date: the day would be 1980's) */
+extern "C" { bool clk_from_bios; }
+
+/* Setup's date and time: the kernel's day and the BIOS tick count from the
+ * wall clock (DOS reads them through CLOCK$), the machine paused */
+extern "C" void clk_from_wallclock(void)
+{
+    const uint32_t t = wallclock_now();
+    DaysSinceEpoch = (UWORD)(t / 86400u);
+    pstore32(0x46C, (uint32_t)(((uint64_t)(t % 86400u) * PIT_FREQ) / 65536u));
+    pstore8(0x470, 0);
+}
 
 } // namespace
 
@@ -254,6 +270,10 @@ extern "C" void ClkEntry(dos_far_ptr rq_far)
         }
 
         uint32_t bios_ticks = pload32(0x46C);
+        if (pload8(0x470)) {            /* (past midnight since the last read) */
+            DaysSinceEpoch++;
+            pstore8(0x470, 0);
+        }
         uint32_t hundredths =
             (uint32_t)(((uint64_t)bios_ticks * 100u * 65536u) / PIT_FREQ);
         hundredths %= 24u * 60u * 60u * 100u;
@@ -296,6 +316,9 @@ extern "C" void ClkEntry(dos_far_ptr rq_far)
             (uint32_t)(((uint64_t)hundredths * PIT_FREQ) / (100u * 65536u));
         pstore32(0x46C, bios_ticks);
         pstore8(0x470, 0);
+        /* DATE and TIME: the wall clock (the board's chip, the card) */
+        if (!clk_from_bios)
+            wallclock_set((uint32_t)DaysSinceEpoch * 86400u + hours * 3600u + minutes * 60u + seconds);
         rq_done(rq);
         break;
     }

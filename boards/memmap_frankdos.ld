@@ -66,6 +66,8 @@ SECTIONS
         . = ALIGN(4);
         *libfdos.a:*(.text* .rodata*)
         . = ALIGN(4);
+        *(.flash_hi_data*)      /* the built-in system diskette (tools/mkfloppy.py) */
+        . = ALIGN(4);
     } > FLASH_HI
 
     .text : {

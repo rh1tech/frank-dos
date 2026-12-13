@@ -45,9 +45,12 @@ STATIC int InitBcdToByte(int x)
   return ((x >> 4) & 0xf) * 10 + (x & 0xf);
 }
 
+extern bool clk_from_bios;   /* native_devices.cpp: the wall clock left as it is */
+
 void Init_clk_driver(CPU* cpu) {
   CPU_regs saved;
   cpu_save_regs(cpu, &saved);
+  clk_from_bios = true;
 
   /* get BIOS time */
   CPU_AH = 2;
@@ -75,5 +78,6 @@ void Init_clk_driver(CPU* cpu) {
   CPU_DL = InitBcdToByte(CPU_DL);   /* day   */
   bios_intcall(cpu, 0x21, "INIT CLK");
 
+  clk_from_bios = false;
   cpu_restore_regs(cpu, &saved);
 }

@@ -30,6 +30,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "wallclock.h"
 #include "pc.h"
 #include "frk.h"
 #include "i8042.h"
@@ -362,6 +363,7 @@ int main(int argc, char **argv)
 		netredirect_set_letter('C');
 	int13_set_images("386", img[0], img[1], sdboot ? NULL : img[2], sdboot ? NULL : img[3]);
 
+	wallclock_init();		/* (the Mac's clock) */
 	pc = pc_new(redraw, poll, NULL, (u8 *)fb, &config);
 	if (!pc) {
 		fprintf(stderr, "pc_new failed\n");

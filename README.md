@@ -43,8 +43,10 @@ Z0 and M1 (and `-pio` builds) send HDMI through PIO, which takes both scratch ba
 
 ## Settings
 
-- **Setup** (Win+F12, frank-dev's sheet): the CPU engine, type and FPU, the sound output and volume, each sound device, the mouse and gamepad, drive H:, the boot screens, and a restart (to the board or to BOOTSEL). Sound devices change at once; the rest asks to restart. The guest is paused while it is open.
+- **Setup** (Win+F12, frank-dev's sheet): the CPU engine, type and FPU, the sound output and volume, each sound device, the mouse and gamepad, drive H:, the boot screens, the date and time, and a restart (to the board or to BOOTSEL). Sound devices change at once; the rest asks to restart. The guest is paused while it is open.
 - **The Disk Manager** (Win+F11, or Setup's "Disk images"): the images for A:, B:, C: and D:. A floppy changes at once (DOS sees the change line); C: and D: change at the restart it then does. A: is always there, empty or not.
+- **The system diskette:** without a floppy for A: in config.ini, A: is the diskette built into the firmware (`floppy/`, made by `tools/mkfloppy.py`): CONFIG.SYS, AUTOEXEC.BAT, Volkov Commander 4.99.09, FreeDOS EDIT, MEM, XCOPY, DELTREE and CuteMouse, read-only. The kernel and COMMAND.COM are the firmware's, so a card with no disk images boots from it to `A:\>`. `FRANKDOS.IMG` (in the build folder) copied to the card's `frankdos` folder takes its place, writable. A disk image set for A: boots first, then C:, then the built-in diskette.
+- **The date and time:** FRANK Next (NA, NB) keeps them in its DS3231. The other boards carry them over a restart and save them to `/.config/dos/<board>/clock.txt` when set and every ten minutes; after a power cut they start from there. DOS's DATE and TIME, INT 1Ah, the CMOS and Setup set them; files written on the card get them.
 - **The boot screens:** the self test (the FRANK logo, the board, the parts as they come up, the memory counted up), then the system configuration table. A key skips them; `welcome=0` (or Setup) turns them off.
 - **Files:** Setup writes `/.config/dos/<board>/config.ini` (with `images=`, the images' directory, and the disks). Without it, `frankdos/config.ini` or a frank-386 card's `386/config.ini` is read. `/.config/dos/<board>/frankdos.ini` holds what frank-dos adds: `jit=`, `frk=`, `boot=sd` (boot from the SD card, which is then C:), `audio_out=`, `welcome=`.
 
@@ -94,6 +96,7 @@ The console takes these commands (USB CDC, or UART on HID builds):
 | `~C insert A PATH~`, `~C eject A~` | a floppy image in or out of A: or B:, saved to config.ini |
 | `~C beep~`, `~C audio~` | the speaker, through PIT channel 2; the sound output's counters |
 | `~C video~`, `~C vstat~` | the HDMI counters: frames, late line interrupts, restarts, the longest line interrupt |
+| `~C clock~` | the date and time, where they came from at boot, the card's saved copy |
 | `~C mem~`, `~C crumb~`, `~C bootinfo~`, `~C clocks~` | frank-sdk's: the heap, where the firmware was, why it restarted, the clocks |
 | `~C mouse DX DY BUTTONS~` | the PS/2 mouse moves (screen direction), buttons bit 0 left, 1 right, 2 middle |
 | `~C jit N~` | the CPU at the next boot: 0 the classic interpreter, 2 the fast loops, 4 the x86 JIT (frankdos.ini) |

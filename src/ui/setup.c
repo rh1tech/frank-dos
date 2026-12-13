@@ -16,7 +16,6 @@
 
 #include "pico.h"
 #include "frank/platform.h"
-#include "frank/psram.h"
 
 #include "osd.h"
 #include "config_save.h"
@@ -25,6 +24,7 @@
 #include "pc.h"
 #include "vga.h"
 #include "gfx_mem.h"
+#include "wallclock.h"
 
 extern PC *pc;
 
@@ -202,6 +202,56 @@ static bool c_restart(int dir) {
     return true;
 }
 
+/* the date and time: Enter edits it in the row (Left/Right a field,
+ * Up/Down its value, Enter sets it, Esc leaves it) */
+static bool editing;
+static int efield;
+static wallclock_tm_t etm;
+static const uint8_t field_x[5] = {0, 5, 8, 11, 14}, field_w[5] = {4, 2, 2, 2, 2};
+void clk_from_wallclock(void);    /* fdos/native_devices.cpp: DOS's day and ticks */
+static void v_clock(char *o, int c) {
+    wallclock_tm_t tm;
+    if (editing) tm = etm;
+    else wallclock_split(wallclock_now(), &tm);
+    snprintf(o, (size_t)c, "%04u-%02u-%02u %02u:%02u", tm.year, tm.mon, tm.day, tm.hour, tm.min);
+}
+static bool c_clock(int dir) {
+    if (dir) return false;
+    wallclock_split(wallclock_now(), &etm);
+    etm.sec = 0;
+    efield = 0;
+    editing = true;
+    return false;
+}
+static void clock_key(int keycode) {
+    if (keycode == KEY_ESC) {
+        editing = false;
+    } else if (keycode == KEY_ENTER) {
+        uint32_t t;
+        editing = false;
+        if (wallclock_join(&etm, &t)) {
+            wallclock_set(t);
+            clk_from_wallclock();
+        }
+    } else if (keycode == KEY_LEFT || keycode == KEY_RIGHT) {
+        efield = cycle(efield, 5, keycode == KEY_LEFT ? -1 : 1);
+    } else if (keycode == KEY_UP || keycode == KEY_DOWN) {
+        const int d = keycode == KEY_UP ? 1 : -1;
+        switch (efield) {
+        case 0: etm.year = (uint16_t)(1980 + cycle(etm.year - 1980, 120, d)); break;
+        case 1: etm.mon = (uint8_t)(1 + cycle(etm.mon - 1, 12, d)); break;
+        case 2: etm.day = (uint8_t)(1 + cycle(etm.day - 1, 31, d)); break;
+        case 3: etm.hour = (uint8_t)cycle(etm.hour, 24, d); break;
+        default: etm.min = (uint8_t)cycle(etm.min, 60, d); break;
+        }
+    }
+    /* (the 31st of a shorter month: its last day) */
+    static const uint8_t mdays[12] = {31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    const bool leap = (etm.year % 4 == 0 && etm.year % 100 != 0) || etm.year % 400 == 0;
+    const uint8_t last = etm.mon == 2 && !leap ? 28 : mdays[etm.mon - 1];
+    if (etm.day > last) etm.day = last;
+}
+
 static const row_t rows[] = {
     {"CPU core", v_core, c_core, false},
     {"CPU type", v_cpu, c_cpu, false},
@@ -221,6 +271,7 @@ static const row_t rows[] = {
     {"Gamepad", v_pad, c_pad, false},
     {"SD card drive", v_hdrive, c_hdrive, false},
     {"Boot screens", v_welcome, c_welcome, false},
+    {"Date and time", v_clock, c_clock, true},
     {"Disk images", v_disks, c_disks, true},
     {"Restart", v_restart, c_restart, false},
 };
@@ -262,10 +313,15 @@ static void draw_row(int i, bool s) {
     if (r->action) snprintf(line, sizeof line, "%.*s", VALUE_W, v);
     else snprintf(line, sizeof line, "\x1b %.*s \x1a", VALUE_W - 4, v);
     puts_at(VALUE_X, y, line, av);
+    if (editing && r->change == c_clock) {     /* the field being changed */
+        char f[8];
+        snprintf(f, sizeof f, "%.*s", field_w[efield], v + field_x[efield]);
+        puts_at(VALUE_X + field_x[efield], y, f, 0x4F);
+    }
 }
 
 static void draw_all(void) {
-    const int h = NROWS + 5;
+    const int h = NROWS + 4;
     /* the double frame with its title */
     fill(1, 0, SHEET_W - 2, 0xCD, A_SHEET);
     fill(1, h - 1, SHEET_W - 2, 0xCD, A_SHEET);
@@ -283,15 +339,16 @@ static void draw_all(void) {
     fill(1, y, SHEET_W - 2, 0xC4, A_SHEET);
     put(SHEET_W - 1, y, 0xB6, A_SHEET);
     char s[64];
+    /* (one line: the Date and time row took the other; the SDK and the
+     * PSRAM are on the boot screens) */
     fill(1, y + 1, SHEET_W - 2, ' ', A_SHEET);
-    fill(1, y + 2, SHEET_W - 2, ' ', A_SHEET);
-    snprintf(s, sizeof s, "frank-dos %s, frank-sdk %s", FW_VERSION, FRANK_SDK_VERSION);
+    snprintf(s, sizeof s, "frank-dos %s, %s, %d MHz", FW_VERSION, FRANK_BOARD_ID, FRANK_CPU_MHZ);
     puts_at(LABEL_X, y + 1, s, A_DIM);
-    snprintf(s, sizeof s, "%s, %d MHz, PSRAM %u MB", FRANK_BOARD_ID, FRANK_CPU_MHZ, (unsigned)(frank_psram_size() >> 20));
-    puts_at(LABEL_X, y + 2, s, A_DIM);
     /* the keys, in the bottom line */
     fill(1, h - 1, SHEET_W - 2, 0xCD, A_SHEET);
-    const char *hint = asking ? " Restart now? Enter  Esc later " : " \x1b \x1a change  Enter  Esc leaves ";
+    const char *hint = asking ? " Restart now? Enter  Esc later "
+                     : editing ? " \x1b \x1a field  \x18 \x19 value  Enter sets "
+                     : " \x1b \x1a change  Enter  Esc leaves ";
     puts_at((SHEET_W - (int)strlen(hint)) / 2, h - 1, hint, A_HINT);
 }
 
@@ -303,7 +360,8 @@ void setup_open(void) {
     asking = false;
     changed_restart = false;
     sx = (OSD_COLS - SHEET_W) / 2;
-    sy = (OSD_ROWS - (NROWS + 5)) / 2;
+    sy = (OSD_ROWS - (NROWS + 4)) / 2;
+    editing = false;
     if (sel < 0 || sel >= NROWS) sel = 0;
     backdrop();
     draw_all();
@@ -330,6 +388,11 @@ void setup_handle_key(int keycode, bool is_down) {
             asking = false;
             setup_close();
         }
+        return;
+    }
+    if (editing) {
+        clock_key(keycode);
+        draw_all();
         return;
     }
     bool close = false;

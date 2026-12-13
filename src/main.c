@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "wallclock.h"
 #include "pico/stdlib.h"
 #include "pico/multicore.h"
 #include "hardware/clocks.h"
@@ -773,6 +774,9 @@ static bool init_emulator(void) {
 
 
 
+    /* the date and time, before the CMOS reads it (the card is mounted) */
+    wallclock_init();
+
     // Create PC instance
     DBG_PRINT("\nCreating PC instance...\n");
 #if EXEC1_OVERLAY
@@ -1215,6 +1219,8 @@ static void console_cmd(char *line) {
         hle_beep(pc, 880, 1000);
         printf("beep done\n");
     }
+    else if (!strcmp(line, "clock"))              /* the date and time (wallclock.c) */
+        wallclock_report();
     else if (!strcmp(line, "mem")) {           /* the SRAM heap's room (platform_rp2350.c) */
         extern void heap_report(void);
         heap_report();
@@ -1402,6 +1408,14 @@ int main(void) {
     }
     if (config_get_redirector())
         welcome_line("SD card as a network drive .. H:");
+    {
+        static const char *const from[] = { "the build's (set it with DATE and TIME)", "last saved", "kept over the restart", "" };
+        wallclock_tm_t tm;
+        wallclock_split(wallclock_now(), &tm);
+        const int src = wallclock_source();
+        welcome_line("Clock .. %04u-%02u-%02u %02u:%02u, %s%s", tm.year, tm.mon, tm.day, tm.hour, tm.min,
+                     src == WC_CHIP ? wallclock_chip() : from[src], src == WC_CHIP ? " chip" : "");
+    }
     welcome_end();
     hle_beep(pc, 880, 150);     /* the sound path, heard before any guest runs */
 

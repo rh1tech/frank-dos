@@ -20,6 +20,12 @@
 uint8_t osd_buffer[OSD_COLS * OSD_ROWS * 2] __attribute__((aligned(4), section(".psram_bss")));
 
 static bool osd_visible = false;
+volatile int osd_cursor_x = -1, osd_cursor_y = -1;
+
+void osd_set_cursor(int x, int y) {
+    osd_cursor_y = y;
+    osd_cursor_x = x;
+}
 
 // Box drawing characters (CP437)
 #define BOX_TL  0xDA  // Top-left corner
@@ -75,6 +81,7 @@ void osd_show(void) {
 void osd_hide(void) {
     osd_visible = false;    /* (and the guest's palette from the next frame) */
     logo_x = -1;
+    osd_cursor_x = -1;
     osd_font = font_8x16;
     sleep_ms(2);            /* (a line being drawn with the copy is done) */
     if (font_ram) {

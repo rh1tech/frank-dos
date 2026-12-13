@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <errno.h>
+#include "wallclock.h"
 
 #ifdef RP2350_BUILD
 // RP2350: time functions provided by platform_rp2350.c
@@ -145,37 +146,35 @@ static int month_from_str(const char *m)
     return 1;
 }
 
+/* the time registers from the wall clock (wallclock.c), on every read */
 static void cmos_update_time(CMOS *s)
 {
-    /* Parse compile date: "Mmm dd yyyy" */
-    const char *d = __DATE__;
+	wallclock_tm_t tm;
+	wallclock_split(wallclock_now(), &tm);
+	s->data[0] = bin2bcd(tm.sec);
+	s->data[2] = bin2bcd(tm.min);
+	s->data[4] = bin2bcd(tm.hour);
+	s->data[6] = bin2bcd(tm.wday + 1);
+	s->data[7] = bin2bcd(tm.day);
+	s->data[8] = bin2bcd(tm.mon);
+	s->data[9] = bin2bcd(tm.year % 100);
+	s->data[0x32] = bin2bcd(tm.year / 100);
+}
 
-    int month = month_from_str(d);
-    int day = (d[4] == ' ') ? (d[5] - '0') : (10 * (d[4] - '0') + (d[5] - '0'));
-    int year = (d[7] - '0') * 1000 +
-               (d[8] - '0') * 100 +
-               (d[9] - '0') * 10 +
-               (d[10] - '0');
-
-    /* Optional: parse compile time */
-    const char *t = __TIME__;
-    int hour = (t[0] - '0') * 10 + (t[1] - '0');
-    int min  = (t[3] - '0') * 10 + (t[4] - '0');
-    int sec  = (t[6] - '0') * 10 + (t[7] - '0');
-
-    s->data[0] = bin2bcd(sec);
-    s->data[2] = bin2bcd(min);
-    s->data[4] = bin2bcd(hour);
-
-    /* weekday неизвестен — можно оставить 1 */
-    s->data[6] = bin2bcd(1);
-
-    s->data[7] = bin2bcd(day);
-    s->data[8] = bin2bcd(month);
-    s->data[9] = bin2bcd(year % 100);
-
-    /* century */
-    s->data[0x32] = bin2bcd(year / 100);
+/* the time registers as the guest wrote them, to the wall clock (none of
+ * them is changed while REG_B's SET bit is: from when it is cleared) */
+static uint8_t cmos_bcd2bin(uint8_t v) { return (v >> 4) * 10 + (v & 15); }
+static void cmos_take_time(CMOS *s)
+{
+	wallclock_tm_t tm = {
+		.year = (uint16_t)(cmos_bcd2bin(s->data[0x32]) * 100 + cmos_bcd2bin(s->data[9])),
+		.mon = cmos_bcd2bin(s->data[8]), .day = cmos_bcd2bin(s->data[7]),
+		.hour = cmos_bcd2bin(s->data[4]), .min = cmos_bcd2bin(s->data[2]),
+		.sec = cmos_bcd2bin(s->data[0]),
+	};
+	uint32_t t;
+	if (wallclock_join(&tm, &t))
+		wallclock_set(t);
 }
 
 void cmos_set_floppy_types(CMOS *c, uint8_t type_a, uint8_t type_b) {
@@ -382,7 +381,8 @@ uint8_t cmos_ioport_read(CMOS *cmos, int addr)
 {
 	if (addr == 0x70)
 		return 0xff;
-	cmos_update_time(cmos);
+	if (!(cmos->data[RTC_REG_B] & REG_B_SET))
+		cmos_update_time(cmos);
 	uint8_t val = cmos->data[cmos->index];
 	return val;
 }
@@ -399,9 +399,22 @@ void cmos_ioport_write(CMOS *cmos, int addr, uint8_t val)
 				(s->data[RTC_REG_A] & REG_A_UIP);
 			cmos_update_timer(s);
 			break;
-		case RTC_REG_B:
+		case RTC_REG_B: {
+			const bool was_set = s->data[RTC_REG_B] & REG_B_SET;
+			if (!was_set && (val & REG_B_SET))
+				cmos_update_time(s);    /* (the guest's writes go over the time as it is now) */
 			s->data[s->index] = val;
 			cmos_update_timer(s);
+			if (was_set && !(val & REG_B_SET))
+				cmos_take_time(s);
+			break;
+		}
+		case 0: case 2: case 4: case 7: case 8: case 9: case 0x32:
+			if (!(s->data[RTC_REG_B] & REG_B_SET))
+				cmos_update_time(s);
+			s->data[s->index] = val;
+			if (!(s->data[RTC_REG_B] & REG_B_SET))
+				cmos_take_time(s);
 			break;
 		default:
 			s->data[s->index] = val;

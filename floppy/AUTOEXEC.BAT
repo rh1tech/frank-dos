@@ -1,0 +1,8 @@
+@ECHO OFF
+PROMPT $P$G
+PATH A:\
+IF EXIST H:\NUL SET TEMP=H:\
+IF EXIST C:\NUL SET TEMP=C:\
+ECHO.
+ECHO FRANK DOS system diskette: VC, EDIT, MEM, XCOPY, DELTREE, CTMOUSE.
+ECHO The SD card is H:. README.TXT tells what is here.

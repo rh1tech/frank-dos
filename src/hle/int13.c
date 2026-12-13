@@ -29,6 +29,7 @@ typedef struct {
 	bool ro;                    /* opened read-only */
 	bool dirty;                 /* written since the last f_sync */
 	bool floppy;
+	const uint8_t *rom;         /* the built-in diskette (in flash), not a file */
 	uint8_t type;               /* the CMOS diskette type (INT 13h 08h's BL) */
 	uint32_t sectors;
 	uint16_t cyl, heads, spt;
@@ -42,6 +43,20 @@ static const char *img_dir = "";
 static bool fd_changed[2];      /* a floppy swapped: AH=16h says so once */
 static int fd_drives = 1;       /* the drives (A: always, B: with an image for it at boot) */
 
+/* The system diskette (floppy/, tools/mkfloppy.py): A: when config.ini
+ * names no floppy for it, read-only, from flash; its empty end left out
+ * (read as zeros). FRANKDOS.IMG in the card's frankdos folder, when there,
+ * is A: instead (a copy to change). */
+extern const uint8_t floppy_rom[];
+extern const uint32_t floppy_rom_bytes;
+#define FLOPPY_CARD_IMG "frankdos/FRANKDOS.IMG"   /* (board_config.h's CONFIG_LEGACY_DIR) */
+#define FLOPPY_ROM_NAME "built-in system diskette"
+static const char *fda_default(void)
+{
+	FILINFO fi;
+	return f_stat(FLOPPY_CARD_IMG, &fi) == FR_OK ? FLOPPY_CARD_IMG : NULL;
+}
+
 /* the welcome's lines (ui/welcome.c): drive 0..3 = A:, B:, C:, D:; its image
  * file and size in KB, false: none */
 bool int13_image_info(int i, const char **path, uint32_t *kb)
@@ -50,11 +65,16 @@ bool int13_image_info(int i, const char **path, uint32_t *kb)
 	if (!d || (i >= 2 && hle_boot_sd))
 		return false;
 	if (d->open) {
-		*path = img_path[i] ? img_path[i] : "";
+		*path = d->rom ? FLOPPY_ROM_NAME : img_path[i] ? img_path[i] : i == 0 ? FLOPPY_CARD_IMG : "";
 		*kb = d->sectors / 2;
 		return true;
 	}
 	/* (before POST opens them: the welcome's) */
+	if (i == 0 && !img_path[0]) {
+		*path = fda_default() ? FLOPPY_CARD_IMG : FLOPPY_ROM_NAME;
+		*kb = 1440;
+		return true;
+	}
 	FILINFO fi;
 	if (!img_path[i] || f_stat(img_path[i], &fi) != FR_OK)
 		return false;
@@ -128,6 +148,13 @@ void int13_tick(void)
 
 static bool read_lba(disk_t *d, uint32_t lba, void *buf)
 {
+	if (d->rom) {
+		const uint32_t off = lba * 512u, have = floppy_rom_bytes;
+		memset(buf, 0, 512);
+		if (off < have)
+			memcpy(buf, d->rom + off, have - off < 512 ? have - off : 512);
+		return lba < d->sectors;
+	}
 	UINT got;
 	return f_lseek(&d->f, (FSIZE_t)lba * 512) == FR_OK &&
 	       f_read(&d->f, buf, 512, &got) == FR_OK && got == 512;
@@ -198,6 +225,27 @@ static bool open_image(disk_t *d, const char *path, bool floppy)
 	return true;
 }
 
+static void open_rom(disk_t *d)
+{
+	memset(d, 0, sizeof *d);
+	d->rom = floppy_rom;
+	d->open = d->ro = d->floppy = true;
+	d->sectors = 2880;
+	floppy_geometry(d);
+	printf("int13: floppy: the %s (%lu KB in flash)\n", FLOPPY_ROM_NAME,
+	       (unsigned long)(floppy_rom_bytes / 1024));
+}
+
+static void close_disk(disk_t *d)
+{
+	if (d->open && !d->rom) {
+		if (d->dirty)
+			f_sync(&d->f);
+		f_close(&d->f);
+	}
+	d->open = false;
+}
+
 /* the Disk Manager's and the console's: a floppy changes at once (the
  * change line tells DOS), a fixed disk at the next start (config.ini) */
 bool int13_change_image(int i, const char *name)
@@ -211,12 +259,7 @@ bool int13_change_image(int i, const char *name)
 		return false;
 	if (i < 2) {
 		disk_t *d = &fd[i];
-		if (d->open) {
-			if (d->dirty)
-				f_sync(&d->f);
-			f_close(&d->f);
-			d->open = false;
-		}
+		close_disk(d);
 		if (path && !open_image(d, path, true)) {
 			free(path);
 			return false;
@@ -234,12 +277,13 @@ void int13_post(PC *pc)
 {
 	(void)pc;
 	for (int i = 0; i < 2; i++) {
-		if (fd[i].open)
-			f_close(&fd[i].f);
-		if (hd[i].open)
-			f_close(&hd[i].f);
+		close_disk(&fd[i]);
+		close_disk(&hd[i]);
 	}
-	open_image(&fd[0], img_path[0], true);
+	if (img_path[0])
+		open_image(&fd[0], img_path[0], true);
+	else if (!open_image(&fd[0], fda_default(), true))
+		open_rom(&fd[0]);
 	open_image(&fd[1], img_path[1], true);
 	/* A: always there, empty or not, as on a PC: the Disk Manager puts a
 	 * floppy in later (DOS has made its drive at boot) */
@@ -258,12 +302,15 @@ void int13_post(PC *pc)
 	outb(0x71, (uint8_t)(fd[0].type << 4 | fd[1].type));
 }
 
+/* a floppy put in A: first, then C:, then the system diskette */
 int int13_boot_drive(void)
 {
-	if (fd[0].open)
+	if (fd[0].open && !fd[0].rom)
 		return 0x00;
 	if (hd[0].open)
 		return 0x80;
+	if (fd[0].open)
+		return 0x00;
 	return -1;
 }
 

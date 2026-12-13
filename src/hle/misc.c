@@ -15,14 +15,17 @@
 #define TICKS_DAY   0x1800B0u
 
 static uint8_t cmos(uint8_t r) { outb(0x70, r); return inb(0x71); }
+static void cmos_wr(uint8_t r, uint8_t v) { outb(0x70, r); outb(0x71, v); }
 static uint8_t bcd2bin(uint8_t v) { return (v >> 4) * 10 + (v & 15); }
 
 void int13_tick(void);                  /* int13.c: written images flushed */
+#include "wallclock.h"
 
 enum hle_result hle_int08(CPUI386 *cpu)
 {
 	(void)cpu;
 	int13_tick();
+	wallclock_tick();
 	uint32_t t = g_rd32(T_TICKS) + 1;
 	if (t >= TICKS_DAY) {
 		t = 0;
@@ -363,8 +366,21 @@ enum hle_result hle_int1a(CPUI386 *cpu)
 		DL = cmos(7);
 		hle_cf(cpu, false);
 		break;
-	case 0x03:
-	case 0x05:                              /* setting the RTC: ignored */
+	case 0x03:                              /* setting the RTC: the CMOS takes it to the wall clock */
+		cmos_wr(0x0B, cmos(0x0B) | 0x80);
+		cmos_wr(4, CH);
+		cmos_wr(2, CL);
+		cmos_wr(0, DH);
+		cmos_wr(0x0B, cmos(0x0B) & ~0x80);
+		hle_cf(cpu, false);
+		break;
+	case 0x05:
+		cmos_wr(0x0B, cmos(0x0B) | 0x80);
+		cmos_wr(0x32, CH);
+		cmos_wr(9, CL);
+		cmos_wr(8, DH);
+		cmos_wr(7, DL);
+		cmos_wr(0x0B, cmos(0x0B) & ~0x80);
 		hle_cf(cpu, false);
 		break;
 	default:
@@ -373,8 +389,6 @@ enum hle_result hle_int1a(CPUI386 *cpu)
 	}
 	return HLE_DONE;
 }
-
-static void cmos_wr(uint8_t r, uint8_t v) { outb(0x70, r); outb(0x71, v); }
 
 void misc_post(void)
 {

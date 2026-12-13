@@ -73,6 +73,15 @@ target_compile_options(fdos PRIVATE ${COMMON_WARN}
     -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
     $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti -std=gnu++17 -Wno-c++11-narrowing>)
 
+# the built-in system diskette (A: without an image for it), as a C array here
+file(GLOB FLOPPY_FILES CONFIGURE_DEPENDS ${TOP}/floppy/*)
+set(FLOPPY_C ${CMAKE_BINARY_DIR}/gen/floppy_rom.c)
+add_custom_command(
+    OUTPUT ${FLOPPY_C}
+    COMMAND python3 ${TOP}/tools/mkfloppy.py ${TOP}/floppy ${CMAKE_BINARY_DIR}/FRANKDOS.IMG ${FLOPPY_C}
+    DEPENDS ${TOP}/tools/mkfloppy.py ${FLOPPY_FILES}
+    COMMENT "Making the system diskette")
+
 add_executable(frankdos-host
     ${TOP}/src/i386.c ${TOP}/src/pc.c
     ${TOP}/src/i8042.c ${TOP}/src/i8254.c ${TOP}/src/i8257.c ${TOP}/src/i8259.c
@@ -82,6 +91,7 @@ add_executable(frankdos-host
     ${TOP}/src/fpu.c ${TOP}/src/ini.c ${TOP}/src/gameport.c ${TOP}/src/autotype.c ${TOP}/src/netredirect.c
     ${TOP}/src/hle/boot.c ${TOP}/src/hle/hle.c ${TOP}/src/hle/int10.c ${TOP}/src/hle/int13.c
     ${TOP}/src/hle/kbd.c ${TOP}/src/hle/misc.c
+    ${TOP}/src/wallclock.c
     ${TOP}/src/hle/fonts/font8x8.c ${TOP}/src/hle/fonts/font8x14.c
     ${TOP}/src/fdos/bios_shim.c
     ${TOP}/src/ezabi/dos_api.c
@@ -89,6 +99,7 @@ add_executable(frankdos-host
     ${CMAKE_CURRENT_LIST_DIR}/ezapp_host.c
     ${CMAKE_CURRENT_LIST_DIR}/aeabi_host.c
     ${HLE_ROM_C}
+    ${FLOPPY_C}
     ${HOST_FONT_C}
     ${TOP}/frank-sdk/drivers/storage/fatfs/ffunicode.c
     ${CMAKE_CURRENT_LIST_DIR}/main.c

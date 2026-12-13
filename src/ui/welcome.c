@@ -261,6 +261,7 @@ static void config_table(void) {
     cell_pair(rx, bot + 2, rw, "SD Card Drive", config_get_redirector() ? "H:" : "None");
     cell_pair(rx, bot + 3, rw, "Serial Port", console_name());
     cell_pair(rx, bot + 4, rw, "Mouse", config_get_mouse() ? "PS/2" : "None");
+    osd_set_cursor(x, y0 + h + 1);   /* (below the table, in line with its left edge) */
 }
 
 void welcome_end(void) {

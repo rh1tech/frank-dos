@@ -101,6 +101,10 @@ void osd_set_logo(const uint32_t *tiles, int cols, int rows, int x, int y);
  * past-last columns and its pixel pairs from the first column on, a word a
  * cell; false: no logo on that row */
 bool osd_logo_span(int row, int glyph_line, int *x0, int *x1, const uint32_t **pairs, int *step);
+/* a blinking underline cursor at cell (x, y), as the BIOS screens have it;
+ * x < 0: none (osd_hide takes it away too) */
+void osd_set_cursor(int x, int y);
+extern volatile int osd_cursor_x, osd_cursor_y;
 /* the ROM font's line of a character, bit 0 the left pixel */
 #include "font8x16.h"
 extern const uint8_t *volatile osd_font;
