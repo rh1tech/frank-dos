@@ -248,9 +248,10 @@ static void config_table(void) {
     snprintf(v, sizeof v, "%d86, %s", config_get_cpu_gen(), config_get_fpu() ? "387" : "no FPU");
     cell_pair(lx, bot, lw, "Emulated CPU", v);
     cell_pair(lx, bot + 1, lw, "CPU Core", core_name());
-    snprintf(v, sizeof v, "%u KB, %d MHz", flash_kb(), FRANK_FLASH_MHZ);
+    /* (in MB: "16384 KB, 126 MHz" runs into the middle line) */
+    snprintf(v, sizeof v, "%u MB, %d MHz", flash_kb() / 1024, FRANK_FLASH_MHZ);
     cell_pair(lx, bot + 2, lw, "Flash ROM", v);
-    snprintf(v, sizeof v, "%u KB, %d MHz", (unsigned)(frank_psram_size() / 1024), FRANK_PSRAM_MHZ);
+    snprintf(v, sizeof v, "%u MB, %d MHz", (unsigned)(frank_psram_size() >> 20), FRANK_PSRAM_MHZ);
     cell_pair(lx, bot + 3, lw, "PSRAM", v);
     cell_pair(lx, bot + 4, lw, "SRAM", "520 KB");
 

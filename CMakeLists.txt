@@ -239,6 +239,8 @@ endif()
 if(GFX_SPLIT)
     target_compile_definitions(frank_dos PRIVATE GFX_SPLIT=1)
 endif()
+# the SDK's pairs mode (640x480, two colours per index): the VGA renderers' output
+target_compile_definitions(frank_dos PRIVATE FRANK_VIDEO_PAIRS=1)
 
 target_compile_options(frank_dos PRIVATE -O3 -ffunction-sections -fdata-sections)
 # the line renderers run in the video IRQ: no loops turned into newlib calls
