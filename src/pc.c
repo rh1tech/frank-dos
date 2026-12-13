@@ -402,6 +402,21 @@ static __always_inline u16 _pc_io_read16(void *o, int addr)
 	/* NE2000 networking removed */
 	case 0x310:
 		return 0xffff;
+	/* VGA: byte registers, two adjacent ones for IN AX (DnCraptor's murm386
+	 * c8381c7): IN AX,3DAh must still see the retrace bit, and IN AX,3D4h
+	 * reads the index and its register. (Not the monochrome ports: a colour
+	 * VGA does not decode 3BxH, and CheckIt took a live 3BAh for a second,
+	 * monochrome adapter and divided by zero timing it.) */
+	case 0x3c0: case 0x3c1: case 0x3c2: case 0x3c3:
+	case 0x3c4: case 0x3c5: case 0x3c6: case 0x3c7:
+	case 0x3c8: case 0x3c9: case 0x3ca: case 0x3cb:
+	case 0x3cc: case 0x3cd: case 0x3ce: case 0x3cf:
+	case 0x3d0: case 0x3d1: case 0x3d2: case 0x3d3:
+	case 0x3d4: case 0x3d5: case 0x3d6: case 0x3d7:
+	case 0x3d8: case 0x3d9: case 0x3da: case 0x3db:
+	case 0x3dc: case 0x3dd: case 0x3de:
+		val = vga_ioport_read(pc->vga, addr);
+		return val | (u16)vga_ioport_read(pc->vga, addr + 1) << 8;
 	case 0x220:
 		if (pc->adlib_enabled)
 			return adlib_read(pc->adlib, addr);
@@ -1068,6 +1083,7 @@ PC *pc_new(SimpleFBDrawFunc *redraw, void (*poll)(void *), void *redraw_data,
 	cb->pic_read_irq = read_irq;
 
 	pc->pit = i8254_init(0, pc->pic, set_irq);
+	i8254_set_irq_withdraw(pc->pit, (void (*)(void *, int))i8259_withdraw_irq);
 	pc->serial = u8250_init(4, pc->pic, set_irq);
 	pc->cmos = cmos_init(conf->mem_size, 8, pc->pic, set_irq);
 	_pc_cmos_for_floppy = pc->cmos;
@@ -1312,6 +1328,8 @@ int parse_conf_ini(void* user, const char* section,
 			/* Obsolete: guest RAM follows physically detected QSPI PSRAM. */
 		} else if (NAME("cpu")) {
 			conf->cpu_gen = atoi(value);
+		} else if (NAME("images")) {
+			conf->images = strdup(value);
 		} else if (NAME("hda")) {
 			conf->ata[0] = strdup(value);
 			conf->iscd[0] = 0;

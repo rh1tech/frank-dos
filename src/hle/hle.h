@@ -115,6 +115,14 @@ void int10_tty(uint8_t ch);
 void int10_puts(const char *s);
 
 /* the disk images: from the config before pc_new() (which must not open them) */
+bool int13_image_info(int i, const char **path, uint32_t *kb);
+/* drive 0..3's image as config.ini names it (NULL: none) */
+const char *int13_image_name(int i);
+/* the directory those names are in */
+const char *int13_image_dir(void);
+/* a new image (NULL or "": none) for drive 0..3: A:/B: at once, C:/D: from the
+ * next start (config.ini); false: it does not open */
+bool int13_change_image(int i, const char *name);
 void int13_set_images(const char *dir, const char *fda, const char *fdb,
 		      const char *hda, const char *hdb);
 int int13_boot_drive(void);          /* -1: none */

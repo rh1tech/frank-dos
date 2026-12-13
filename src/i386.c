@@ -1,5 +1,4 @@
 #include "i386.h"
-#include "remote_mem.h"
 #include "codeprofile.h"
 #include "bbprofile.h"
 #include "cpu_port.h" /* frank-react: was <pico.h> */
@@ -272,67 +271,33 @@ static inline void pstore32_local(CPUI386 *cpu, uword addr, u32 val)
 }
 #endif
 
-/*
- * Remote window dispatch.
- *
- * A slice of guest physical memory can be served out of the slave
- * RP2350's SRAM, which is measured at 89 core cycles per access against
- * 182 for the master's own PSRAM — twice as fast. See remote_mem.h.
- *
- * The check sits here rather than in load8()/store8() on purpose. Those
- * already range-check every access, so hooking there would have cost
- * nothing — but page-table walks and instruction prefetch call pload32()
- * directly, and a window that quietly mishandled either would fail in
- * ways that look nothing like a memory fault.
- *
- * When REMOTE_MEM is not compiled in, is_remote() is a constant false
- * and every one of these folds back into the bare local access.
- */
 static inline u8 pload8(CPUI386 *cpu, uword addr)
 {
-#if REMOTE_MEM
-	if (unlikely(is_remote(addr))) return remote_read8(addr);
-#endif
 	return pload8_local(cpu, addr);
 }
 
 static inline u16 pload16(CPUI386 *cpu, uword addr)
 {
-#if REMOTE_MEM
-	if (unlikely(is_remote(addr))) return remote_read16(addr);
-#endif
 	return pload16_local(cpu, addr);
 }
 
 static inline u32 pload32(CPUI386 *cpu, uword addr)
 {
-#if REMOTE_MEM
-	if (unlikely(is_remote(addr))) return remote_read32(addr);
-#endif
 	return pload32_local(cpu, addr);
 }
 
 static inline void pstore8(CPUI386 *cpu, uword addr, u8 val)
 {
-#if REMOTE_MEM
-	if (unlikely(is_remote(addr))) { remote_write8(addr, val); return; }
-#endif
 	pstore8_local(cpu, addr, val);
 }
 
 static inline void pstore16(CPUI386 *cpu, uword addr, u16 val)
 {
-#if REMOTE_MEM
-	if (unlikely(is_remote(addr))) { remote_write16(addr, val); return; }
-#endif
 	pstore16_local(cpu, addr, val);
 }
 
 static inline void pstore32(CPUI386 *cpu, uword addr, u32 val)
 {
-#if REMOTE_MEM
-	if (unlikely(is_remote(addr))) { remote_write32(addr, val); return; }
-#endif
 	pstore32_local(cpu, addr, val);
 }
 
@@ -680,10 +645,6 @@ static inline bool __attribute__((always_inline)) in_iomem(uword addr)
 static inline bool __attribute__((always_inline)) plain_page(CPUI386 *cpu, uword paddr)
 {
 	uword pg = paddr & ~0xfffu;
-#if REMOTE_MEM
-	if (is_remote(pg))      /* murm386 C2: the slave's window is not host memory */
-		return false;
-#endif
 	return pg < (uword)cpu->phys_mem_size - 0xfff &&
 		!(in_iomem(pg) && (cpu->cb.iomem_read8 || cpu->cb.iomem_write8 || cpu->cb.iomem_read16 ||
 				   cpu->cb.iomem_write16 || cpu->cb.iomem_read32 || cpu->cb.iomem_write32 ||
@@ -695,9 +656,6 @@ static inline bool __attribute__((always_inline)) plain_page(CPUI386 *cpu, uword
  * translate_fast and the fast loop take it as they take a paged one. The
  * entries go with tlb_clear when CR0.PG changes (MOV CR0), as paged ones do. */
 #include "jit16.h"
-#ifndef CPU_XLAT
-#define CPU_XLAT 0              /* frank-dos: DnCraptor's translator in the JIT's place (xlat_host.inc) */
-#endif
 #ifndef XJIT_ENABLE
 #define XJIT_ENABLE 0           /* frank-dos: src/xjit, the x86 -> Thumb-2 translator (jit=4) */
 #endif
@@ -708,10 +666,6 @@ static void jit_inval(uword lin, uword len);
 #endif
 #if JIT16
 static int jit_enter(CPUI386 *cpu, int budget, bool add, bool *stop);
-#endif
-#if CPU_XLAT
-extern uint32_t xh_watch_hi;           /* (the write watchpoint, xlat_host.inc) */
-static void xh_watch_note(CPUI386 *cpu, uint32_t lin, uint32_t len, uint32_t host);
 #endif
 
 static inline void tlb_tag_identity(CPUI386 *cpu, uword laddr)
@@ -839,10 +793,6 @@ static IRAM_ATTR_X1 bool translate_laddr(CPUI386 *cpu, OptAddr *res, int rwm, uw
 #if JIT16 || XJIT_ENABLE
 		/* a store into compiled code: the blocks go (jit16.inc) */
 		if ((rwm & 2) && (jit_page_marked(laddr >> 12) || jit_page_marked((laddr + size - 1) >> 12))) {
-#if CPU_XLAT
-			if (unlikely(xh_watch_hi))
-				xh_watch_note(cpu, laddr, size, 0);
-#endif
 			jit_inval(laddr, size);
 		}
 #endif
@@ -1233,11 +1183,7 @@ bool fetch32(CPUI386 *cpu, u32 *val)
  * no checks.  fbase 0 is the checked path above.
  */
 #ifndef FBASE_OK
-#if REMOTE_MEM
-#define FBASE_OK 0
-#else
 #define FBASE_OK 1
-#endif
 #endif
 
 static inline __attribute__((always_inline))
@@ -4312,9 +4258,6 @@ static bool verbose;
 #ifndef FX16_ENABLE
 #define FX16_ENABLE 0           /* frank-dos: fastloop16.inc (with the overlay: its third variant) */
 #endif
-#ifndef FB16_ENABLE
-#define FB16_ENABLE 0           /* frank-dos: fastblock16.inc (with the overlay: its fourth variant, jit=3) */
-#endif
 #if EXEC1_OVERLAY
 #define EXEC1_JIT_FUNC(name) __attribute__((section(".ovl_jit." #name), noinline))
 #define EXEC1_JIT_DATA(name) __attribute__((section(".ovl_jit." #name)))
@@ -4451,29 +4394,6 @@ logic:
 #undef EXEC1_COLD_GUARD
 extern char __ovl_fx16_lma[], __ovl_fx16_size[];
 #endif
-#if FB16_ENABLE
-/* frank-dos, the fourth variant (jit=3): fastblock16.inc's block engine
- * with a compact cpu_exec1 for what it gives back, cold opcodes in flash */
-#define EXEC1_COLD_GUARD(op) if (EXEC1_IS_COLD(op)) goto exec1_cold;
-#define EXEC1_HOT 1
-#define EXEC1_JIT 0
-#define EXEC1_COMPACT 1
-#define EXEC1_NAME cpu_exec1_fb
-#define EXEC1_ATTR __attribute__((section(".ovl_fb.cpu_exec1"), noinline, optimize(CPU_EXEC1_OPT)))
-#define EXEC1_TAB_ATTR __attribute__((section(".ovl_fb.pfxlabel")))
-#include "exec1.inc"
-#undef EXEC1_HOT
-#undef EXEC1_JIT
-#undef EXEC1_COMPACT
-#undef EXEC1_NAME
-#undef EXEC1_ATTR
-#undef EXEC1_TAB_ATTR
-#undef EXEC1_COLD_GUARD
-extern char __ovl_fb_lma[], __ovl_fb_size[];
-static bool fb_on;              /* (fastblock16.inc: the variant is in SRAM) */
-static void fb_flush(void);
-static void fb_release(void);
-#endif
 #if XJIT_ENABLE && FCORE_ENABLE
 /* frank-dos, the fifth variant (jit=4): src/fcore, src/xjit's runtime and
  * its code cache; cpu_exec1 is the flash one (cpu_exec1_cold), for the
@@ -4532,27 +4452,10 @@ void cpui386_select_core(int mode)
 		__asm volatile ("dsb\n\tisb" ::: "memory");
 		exec1_fn = cpu_exec1_xj;
 		fx16_on = false;
-#if FB16_ENABLE
-		fb_on = false;
-		fb_release();
-#endif
 		xj_on = true;
 #if FCORE_ENABLE
 		fc_select(true);
 #endif
-		return;
-	}
-#endif
-#if FB16_ENABLE
-	fb_on = false;
-	fb_release();
-	if (mode == 3) {
-		memcpy(__ovl_vma, __ovl_fb_lma, (size_t)__ovl_fb_size);
-		__asm volatile ("dsb\n\tisb" ::: "memory");
-		exec1_fn = cpu_exec1_fb;
-		fx16_on = false;
-		fb_on = true;
-		fb_flush();
 		return;
 	}
 #endif
@@ -5435,14 +5338,11 @@ static bool pmret(CPUI386 *cpu, bool opsz16, int off, bool isiret)
 	return true;
 }
 
-#if CPU_XLAT
-#include "xlat_host.inc"
-#elif JIT16
+#if   JIT16
 #include "jit16.inc"
 #endif
 #include "fastloop.inc"
 #include "fastloop16.inc"
-#include "fastblock16.inc"
 #ifndef FCORE_ENABLE
 #define FCORE_ENABLE 0          /* frank-dos: src/fcore, the second core (under the JIT: jit=4) */
 #endif
@@ -5459,31 +5359,6 @@ static bool pmret(CPUI386 *cpu, bool opsz16, int off, bool isiret)
 #pragma pop_macro("F16_E")
 #pragma pop_macro("F16_NEXT")
 #include "xjit/xjit.inc"
-#if CPU_XLAT && FX16_ENABLE
-/* the jit variant's copy of the 16-bit loop, in front of the translator */
-#define FX16_XLAT 1
-#include "fastloop16.inc"
-#undef FX16_XLAT
-
-/* a jit=1 slice: translated code from where it starts if there is some
- * (where the translator samples hot code), then the 16-bit loop, which goes
- * back to translated code at a taken branch onto an entry of it */
-static bool XH_FUNC(xh_slice)(CPUI386 *cpu, int stepcount)
-{
-	bool stop;
-	int n = jit_enter(cpu, stepcount, false, &stop);
-	if (n > 0) {
-		cpu->cycle += n;
-		stepcount -= n;
-		if (stepcount <= 0 || cpu->halt || cpu->stop || (cpu->intr && (cpu->flags & IF)))
-			return true;
-	}
-	xh_fast = true;
-	bool ok = fast_exec16_x(cpu, stepcount);
-	xh_fast = false;
-	return ok;
-}
-#endif
 
 static void cpu_exception(CPUI386 *cpu);
 
@@ -5507,15 +5382,6 @@ void cpui386_step(CPUI386 *cpu, int stepcount)
 		return;
 	}
 
-#if CPU_XLAT
-	/* (the translator's compile time is paid out of the slice's: xlat_host.inc) */
-	const bool xlat_slice = exec1_fn == cpu_exec1;
-	const uint32_t xt0 = xlat_slice ? timer_hw->timerawl : 0;
-	const uint32_t xc0 = xlat_stats.translate_us;
-	/* (a native->guest call's return ends a slice, not the next ones: as fast_exec) */
-	if (xlat_slice)
-		cpu->stop = false;
-#endif
 	/* (fast_exec: in SRAM only with the overlay's fx16 variant, FX16_ON) */
 #if FCORE_ENABLE
 	/* (no overlay: tools/cpubench, the second core on its own, or under the
@@ -5532,25 +5398,8 @@ void cpui386_step(CPUI386 *cpu, int stepcount)
 			cpu_exception(cpu);
 	} else
 #endif
-#if FB16_ENABLE
-	/* (no overlay: tools/cpubench, the engine on its own) */
-	if (fb_on || !EXEC1_OVERLAY) {
-		if (!fb_exec(cpu, stepcount))
-			cpu_exception(cpu);
-	} else
-#endif
-#if CPU_XLAT && FX16_ENABLE
-	if (xlat_slice) {
-		if (!xh_slice(cpu, stepcount))
-			cpu_exception(cpu);
-	} else
-#endif
 	if (!(FX16_ON ? fast_exec(cpu, stepcount) : EXEC1_CALL(cpu, stepcount)))
 		cpu_exception(cpu);
-#if CPU_XLAT
-	if (xlat_slice)
-		xh_slice_done(xt0, xc0);
-#endif
 }
 
 /* a fault cpu_exec1 left (cpu->excno): through the IDT, or a double fault,
@@ -5633,13 +5482,6 @@ bool cpui386_load_seg(CPUI386 *cpu, int seg, int sel)
 
 void cpui386_reset(CPUI386 *cpu)
 {
-#if CPU_XLAT
-	jit_flush();
-#endif
-#if FB16_ENABLE
-	if (fb_on)
-		fb_flush();
-#endif
 #if XJIT_ENABLE
 	if (xj_used)
 		xj_flush();

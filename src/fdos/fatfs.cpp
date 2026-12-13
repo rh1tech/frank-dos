@@ -21,7 +21,7 @@ extern "C" {
 #define BYTE fatfs_byte
 #define WORD fatfs_word
 #define DWORD fatfs_dword
-#include "../../drivers/fatfs/ff.h"
+#include "ff.h"
 #undef DWORD
 #undef WORD
 #undef BYTE

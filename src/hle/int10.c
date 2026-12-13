@@ -279,7 +279,7 @@ static void dac_vga256(void)
 /* ---- fonts ------------------------------------------------------------------- */
 static uint32_t rom_font(int h)
 {
-	return ROM_BASE + (h == 8 ? ROM_FONT8X8 : h == 14 ? ROM_FONT8X14 : ROM_FONT8X16);
+	return GUEST_ROM_BASE + (h == 8 ? ROM_FONT8X8 : h == 14 ? ROM_FONT8X14 : ROM_FONT8X16);
 }
 
 /* glyphs into plane 2, block blk (8 KB apart), h bytes each, 32-byte cells */
@@ -808,7 +808,7 @@ static void fonts(CPUI386 *cpu)
 			g_wr16(0x43 * 4, BP);
 			g_wr16(0x43 * 4 + 2, ES);
 		} else {
-			g_wr16(0x43 * 4, (uint16_t)(rom_font(h) - ROM_BASE));
+			g_wr16(0x43 * 4, (uint16_t)(rom_font(h) - GUEST_ROM_BASE));
 			g_wr16(0x43 * 4 + 2, ROM_SEG);
 		}
 		g_wr16(B_CHARH, h);

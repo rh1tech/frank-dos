@@ -141,6 +141,9 @@ struct VGAState {
     uint8_t cr[256]; /* CRT registers */
     uint8_t msr; /* Misc Output Register */
     uint8_t fcr; /* Feature Control Register */
+    uint8_t cga_mode_control;       /* the last 3D8h write (CGA mode control) */
+    uint8_t cga_color_select;       /* the last 3D9h write (CGA color select) */
+    uint8_t cga_color_select_valid;
     uint8_t st00; /* status 0 */
     uint8_t st01; /* status 1 */
     uint8_t dac_state;

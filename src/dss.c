@@ -1,6 +1,6 @@
 // https://archive.org/details/dss-programmers-guide
 #pragma GCC optimize("Ofast")
-#include "audio.h"
+#include "pico.h"
 #include "dss.h"
 #define INLINE inline
 

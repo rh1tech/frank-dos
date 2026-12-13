@@ -8,7 +8,6 @@
  * SPDX-License-Identifier: MIT
  */
 
-#include "flash_config.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,41 +15,23 @@
 #include "pico/stdlib.h"
 #include "pico/multicore.h"
 #include "hardware/clocks.h"
-#include "hardware/vreg.h"
 #include "hardware/gpio.h"
-#include "hardware/flash.h"
 #include "hardware/watchdog.h"
+#include "hardware/irq.h"
+#include "hardware/structs/psm.h"
 
-#include "hardware/structs/qmi.h"
-
-#ifdef LIB_PICO_STDIO_UART
-#include "hardware/uart.h"
-#endif
+#include "frank/platform.h"
+#include "frank/psram.h"
+#include "frank/storage.h"
+#include "frank/input.h"
+#include "frank/audio.h"
 
 #include "board_config.h"
 #include "jit16.h"
 #include "frk.h"
 #include "gfx_mem.h"
-#include "psram_init.h"
-#if USB_CDC_CONSOLE
-#include "usb_console.h"
-#endif
-#include "hdmi.h"
-#include "pico/bootrom.h"
-#include "hardware/structs/psm.h"
-#include "vga_hw.h"
-#include "vga.h"
-#include "ps2.h"
-#include "ps2kbd_wrapper.h"
-#ifdef USB_HID_ENABLED
-#include "usbkbd_wrapper.h"
-#include "usbmouse_wrapper.h"
-#include "usbgamepad.h"
-#endif
-#ifdef NESPAD_GPIO_CLK
-#include "nespad.h"
-#endif
-#include "sdcard.h"
+#include "video_out.h"
+#include "board_io.h"
 #include "ff.h"
 #include "audio.h"
 
@@ -58,27 +39,20 @@
 #include "hle/boot.h"
 #include "hle/hle.h"
 #include "fdos/dosrt.h"
-#if CPU_XLAT
-#include "fdos/xlat/xlat.h"
-#endif
 #include "ini.h"
 #include "debug.h"
 #include "diskui.h"
-#include "settingsui.h"
+#include "ui/setup.h"
+#include "ui/welcome.h"
 #include "config_save.h"
-#include "vga_osd.h"
+#include "ui/osd.h"
 #include "profile_subsys.h"
-#include "remote_mem.h"
 #include "codeprofile.h"
 #include "pcsample.h"
 #include "autotype.h"
 #include "disk.h"
 #include "adlib.h"
-#if SD_SLAVE_CACHE
-#include "sc_master.h"
-#endif
 #include "bbprofile.h"
-#include "diskcache.h"
 #include "gameport.h"
 #include "ems.h"
 
@@ -103,26 +77,8 @@ PC *pc = NULL;
  * another): 600 bytes of SRAM each, eight times over before */
 static FIL util_fil;
 
-int psram_cs_override = -1;  // see get_psram_pin()
 static PCConfig config;
 volatile bool initialized = false;
-
-/* Track the voltage actually programmed into the RP2350 regulator. */
-static uint16_t current_vreg_mv = 1100;
-
-static uint16_t vreg_to_mv(enum vreg_voltage v) {
-    switch ((int)v) {
-    case 15: return 1300;
-    case 16: return 1350;
-    case 17: return 1400;
-    case 18: return 1500;
-    case 19: return 1600;
-    case 20: return 1650;
-    case 21: return 1700;
-    case 22: return 1800;
-    default: return 1100;
-    }
-}
 
 /*
  * Interpreter throughput, always compiled.
@@ -183,13 +139,7 @@ static inline void throughput_tick(void) {
     bb_report();
 }
 
-// Framebuffer for VGA output (in PSRAM)
-static uint8_t *framebuffer = NULL;
-
-// FatFS state
-static FATFS fatfs;
-
-// Flag to track if VGA is initialized (for error display)
+// Flag to track if the video runs (for error display)
 static volatile bool vga_initialized = false;
 
 //=============================================================================
@@ -391,82 +341,45 @@ static void vga_redraw(void *opaque, int x, int y, int w, int h) {
 // Keyboard Polling
 //=============================================================================
 
-// Track modifier key state for Win+F12 hotkey
+// Track modifier key state for the Win+F11/F12 hotkeys
 static bool win_key_pressed = false;
 
-// Process a single keycode, handling disk UI and settings UI hotkeys
-// Returns true if key should be passed to emulator, false if consumed
+static void pause_machine(bool on) {
+    if (!pc) return;
+    pc->paused = on;
+    audio_set_enabled(!on);
+}
+
+// Process a single keycode: the hotkeys and the open sheets first.
+// Returns true if the key should go to the emulated keyboard.
 static bool process_keycode(int is_down, int keycode) {
-    // Track Win key state
-    if (keycode == KEY_LEFTMETA) {
+    if (keycode == KEY_LEFTMETA)
         win_key_pressed = is_down;
-    }
 
-    // Check for Win+F12 hotkey to toggle disk UI
-    if (is_down && keycode == KEY_F12 && win_key_pressed) {
-        if (!diskui_is_open() && !settingsui_is_open()) {
-            // Open disk UI and pause emulation
-            diskui_open();
-            if (pc) {
-                pc->paused = 1;
-                audio_set_enabled(false);
-            }
-        } else if (diskui_is_open()) {
-            // Close disk UI and resume emulation
+    // Win+F12: Setup (frank-dev's), Win+F11: the disk images
+    if (is_down && win_key_pressed && (keycode == KEY_F12 || keycode == KEY_F11)) {
+        if (setup_is_open() || diskui_is_open()) {
+            setup_close();
             diskui_close();
-            if (pc) {
-                pc->paused = 0;
-                audio_set_enabled(true);
-            }
+            pause_machine(false);
+        } else {
+            pause_machine(true);
+            if (keycode == KEY_F12) setup_open();
+            else diskui_open();
         }
-        return false;  // Don't pass to emulator
+        return false;
     }
-
-    // Check for Win+F11 hotkey to toggle settings UI
-    if (is_down && keycode == KEY_F11 && win_key_pressed) {
-        if (!settingsui_is_open() && !diskui_is_open()) {
-            // Open settings UI and pause emulation
-            settingsui_open();
-            if (pc) {
-                pc->paused = 1;
-                audio_set_enabled(false);
-            }
-        } else if (settingsui_is_open()) {
-            // Close settings UI and resume emulation
-            settingsui_close();
-            if (pc) {
-                pc->paused = 0;
-                audio_set_enabled(true);
-            }
-        }
-        return false;  // Don't pass to emulator
+    if (setup_is_open()) {
+        setup_handle_key(keycode, is_down);
+        if (!setup_is_open() && !diskui_is_open()) pause_machine(false);
+        return false;
     }
-
-    // When disk UI is open, route all keys to it
     if (diskui_is_open()) {
         diskui_handle_key(keycode, is_down);
-
-        // Check if disk UI was closed by Escape
-        if (!diskui_is_open() && pc && pc->paused) {
-            pc->paused = 0;
-            audio_set_enabled(true);
-        }
-        return false;  // Don't pass to emulator
+        if (!diskui_is_open()) pause_machine(false);
+        return false;
     }
-
-    // When settings UI is open, route all keys to it
-    if (settingsui_is_open()) {
-        settingsui_handle_key(keycode, is_down);
-
-        // Check if settings UI was closed by Escape
-        if (!settingsui_is_open() && pc && pc->paused) {
-            pc->paused = 0;
-            audio_set_enabled(true);
-        }
-        return false;  // Don't pass to emulator
-    }
-
-    return true;  // Pass to emulator
+    return true;
 }
 
 typedef struct {
@@ -500,139 +413,84 @@ static void mouse_scale_delta(MouseScaleState *st, int16_t *dx, int16_t *dy)
     *dy = (int16_t)oy;
 }
 
+/* a key as from the keyboard, the hotkeys and the sheets included (the
+ * console's "~C key [M+]N~"; "type" goes to the guest only) */
+static void console_key(int is_down, int keycode) {
+    if (process_keycode(is_down, keycode) && pc && pc->kbd)
+        ps2_put_keycode(pc->kbd, is_down, keycode);
+}
+
 static void poll_keyboard(void) {
     int is_down, keycode;
+    frank_input_poll();     /* USB host, PS/2, the pads (frank-sdk) */
 
-#ifdef BOARD_HAS_PS2
-    // Poll PS/2 keyboard
-    ps2kbd_tick();
-
-    while (ps2kbd_get_key(&is_down, &keycode)) {
+    while (input_next_key(&is_down, &keycode)) {
         if (process_keycode(is_down, keycode)) {
-            if (pc && pc->kbd) {
+            if (pc && pc->kbd)
                 ps2_put_keycode(pc->kbd, is_down, keycode);
-            }
         }
     }
 
-    // Poll PS/2 mouse (only if PS/2/USB mouse enabled, not NES mouse)
+    // The mouse (PS/2 or USB; not with the pad as the mouse)
     if (pc && config_get_mouse() && !pc->paused) {
         int16_t dx, dy;
         int8_t dz;
         uint8_t buttons;
-        if (ps2_mouse_get_state(&dx, &dy, &dz, &buttons)) {
-            if (pc->mouse) {
-                static MouseScaleState mouse_scale = { .setting = -1 };
-                int16_t my = config_get_mouse_invert_y() ? -dy : dy;
-                mouse_scale_delta(&mouse_scale, &dx, &my);
-                ps2_mouse_event(pc->mouse, dx, my, dz, buttons);
-            }
+        if (input_mouse(&dx, &dy, &dz, &buttons) && pc->mouse) {
+            static MouseScaleState mouse_scale = { .setting = -1 };
+            int16_t my = config_get_mouse_invert_y() ? -dy : dy;
+            mouse_scale_delta(&mouse_scale, &dx, &my);
+            ps2_mouse_event(pc->mouse, dx, my, dz, buttons);
         }
     }
-#endif // BOARD_HAS_PS2
-
-#ifdef USB_HID_ENABLED
-    // Poll USB keyboard
-    usbkbd_tick();
-
-    while (usbkbd_get_key(&is_down, &keycode)) {
-        if (process_keycode(is_down, keycode)) {
-            if (pc && pc->kbd) {
-                ps2_put_keycode(pc->kbd, is_down, keycode);
-            }
-        }
-    }
-
-    // Poll USB mouse (only if PS/2/USB mouse enabled, not NES mouse)
-    if (pc && config_get_mouse() && !pc->paused) {
-        int16_t dx, dy;
-        int8_t dz;
-        uint8_t buttons;
-        if (usbmouse_get_event(&dx, &dy, &dz, &buttons)) {
-            if (pc->mouse) {
-                static MouseScaleState mouse_scale = { .setting = -1 };
-                mouse_scale_delta(&mouse_scale, &dx, &dy);
-                ps2_mouse_event(pc->mouse, dx, dy, dz, buttons);
-            }
-        }
-    }
-#endif
 
     /*
-     * NES gamepad -> DOS analog joystick (game port at 0x201).
-     *
-     * The pad is read every poll rather than only when it moves: the game
-     * port is level-sensing, not event-driven, so the emulated stick has
-     * to hold its position for as long as the button is held.
+     * A pad (NES/SNES or USB) -> the DOS analog joystick (game port 201h).
+     * Read every poll rather than only when it moves: the game port is
+     * level-sensing, so the stick holds its position while a button is held.
      */
-#ifdef NESPAD_GPIO_CLK
-    if (pc && !pc->paused && config_get_nes_joystick()) {
-        nespad_read();
-        const uint32_t pad = nespad_state;
+    const uint32_t pad = input_pad();
+    if (pc && !pc->paused && (config_get_nes_joystick() || config_get_usb_joystick())) {
         int jx = 0, jy = 0;
-        if (pad & DPAD_LEFT)  jx = -1;
-        if (pad & DPAD_RIGHT) jx =  1;
-        if (pad & DPAD_UP)    jy = -1;
-        if (pad & DPAD_DOWN)  jy =  1;
-        /* A and B are the two buttons every DOS game expects; SNES pads
-         * also offer X/Y, mapped alongside so either pair works. */
+        if (pad & FRANK_PAD_LEFT)  jx = -1;
+        if (pad & FRANK_PAD_RIGHT) jx =  1;
+        if (pad & FRANK_PAD_UP)    jy = -1;
+        if (pad & FRANK_PAD_DOWN)  jy =  1;
+        /* the two buttons every DOS game expects; the other two of a SNES
+         * pad alongside, so either pair works */
         uint8_t jb = 0;
-        if (pad & (DPAD_A | DPAD_Y)) jb |= 0x01;
-        if (pad & (DPAD_B | DPAD_X)) jb |= 0x02;
+        if (pad & (FRANK_PAD_SOUTH | FRANK_PAD_NORTH)) jb |= 0x01;
+        if (pad & (FRANK_PAD_EAST | FRANK_PAD_WEST)) jb |= 0x02;
         gameport_set(jx, jy, jb);
     }
-#endif
 
-#ifdef USB_HID_ENABLED
-    /* USB gamepad -> the same emulated game port. Checked after the NES
-     * pad so that on boards with both, whichever is actually moving
-     * wins the last word each poll. */
-    if (pc && !pc->paused && config_get_usb_joystick() && usbgamepad_connected()) {
-        int jx = 0, jy = 0;
-        uint8_t jb = 0;
-        usbgamepad_get(&jx, &jy, &jb);
-        gameport_set(jx, jy, jb);
-    }
-#endif
-
-    // NES gamepad -> mouse emulation (if enabled and gamepad pins defined)
-#ifdef NESPAD_GPIO_CLK
+    // The pad as a mouse
     if (pc && pc->mouse && !pc->paused && config_get_nes_mouse()) {
         static uint8_t prev_buttons = 0;
         static uint64_t next_move_us = 0;
-        nespad_read();
-        uint32_t pad = nespad_state;
         int16_t dx = 0, dy = 0;
         uint8_t buttons = 0;
-
         /*
-         * A pad is level-sensing, unlike a real mouse which supplies motion
-         * deltas at its own report rate.  Never turn one held D-pad direction
-         * into one mickey per emulator poll: platform_poll() frequency follows
-         * emulation speed and can be thousands of calls per second.
-         *
-         * 60 mickeys/s at 1x keeps NES-mouse motion independent of the
-         * emulator poll rate. The common host sensitivity scaler is applied
-         * afterwards, so 1/4x..4x works for the pad as well.
+         * A pad is level-sensing, unlike a mouse which supplies motion at its
+         * own report rate: never one mickey per poll (the poll rate follows
+         * the emulation's speed). 60 mickeys a second at 1x, then the
+         * sensitivity scaler, so 1/4x..4x works for the pad as well.
          */
-        const uint32_t move_mask = DPAD_LEFT | DPAD_RIGHT | DPAD_UP | DPAD_DOWN;
+        const uint32_t move_mask = FRANK_PAD_LEFT | FRANK_PAD_RIGHT | FRANK_PAD_UP | FRANK_PAD_DOWN;
         if (pad & move_mask) {
             uint64_t now = time_us_64();
             if (!next_move_us || now >= next_move_us) {
-                if (pad & DPAD_LEFT)  dx = -1;
-                if (pad & DPAD_RIGHT) dx =  1;
-                if (pad & DPAD_UP)    dy = -1;
-                if (pad & DPAD_DOWN)  dy =  1;
+                if (pad & FRANK_PAD_LEFT)  dx = -1;
+                if (pad & FRANK_PAD_RIGHT) dx =  1;
+                if (pad & FRANK_PAD_UP)    dy = -1;
+                if (pad & FRANK_PAD_DOWN)  dy =  1;
                 next_move_us = now + 16667u; /* ~60 Hz */
             }
         } else {
             next_move_us = 0;
         }
-
-        // B = left button, A = right button
-        if (pad & DPAD_B) buttons |= 0x01;  // left
-        if (pad & DPAD_A) buttons |= 0x02;  // right
-
+        if (pad & FRANK_PAD_WEST) buttons |= 0x01;   // left (B on a NES pad)
+        if (pad & FRANK_PAD_SOUTH) buttons |= 0x02;  // right (A)
         // Button transitions stay immediate even between movement ticks.
         if (dx || dy || buttons != prev_buttons) {
             static MouseScaleState mouse_scale = { .setting = -1 };
@@ -641,7 +499,6 @@ static void poll_keyboard(void) {
         }
         prev_buttons = buttons;
     }
-#endif
 }
 
 //=============================================================================
@@ -662,7 +519,7 @@ static void load_default_config(void) {
     memset(&config, 0, sizeof(config));
 
     // Guest RAM follows physically detected QSPI PSRAM.
-    size_t detected_psram = psram_detected_size();
+    size_t detected_psram = frank_psram_size();
 #if EMULATE_LTEMS
     if (detected_psram >= (2u << 20)) {
         config.mem_size = detected_psram - (2u << 20);
@@ -727,7 +584,7 @@ static int load_config_from_sd(const char *filename) {
     // Static to keep the boot path's stack shallow, see load_rom()
     FIL *const fpp = &util_fil;
     FRESULT res;
-    static DIR dir;
+    static FFDIR dir;
     static FILINFO fno;
 
     // Debug: List 386 directory contents
@@ -814,364 +671,68 @@ static int load_config_from_sd(const char *filename) {
 }
 
 //=============================================================================
-// Clock Configuration
-//=============================================================================
-
-/*
- * Re-derive the console UART's baud divisors from the current clock.
- *
- * uart_init() computes them once, from whatever clk_peri happened to be
- * at the time — 150 MHz, straight out of the SDK's runtime init. Every
- * later set_sys_clock_khz() drags clk_peri with it and leaves those
- * divisors stale, so the console turns to line noise at exactly the
- * moment the firmware starts overclocking. On C2 the UART is the only
- * debug surface there is, and losing it one line into the boot makes the
- * board very hard to bring up.
- *
- * uart_set_baudrate() recomputes against the live clock, so calling it
- * after each clock change is all it takes. Cheap enough to be
- * unconditional.
- */
-void console_reclock(void) {
-#ifdef LIB_PICO_STDIO_UART
-    uart_set_baudrate(uart_default, PICO_DEFAULT_UART_BAUD_RATE);
-#endif
-}
-
-/*
- * Make sure the flash chip has its Quad Enable bit set.
- *
- * Winbond parts ship with QE=1. Some boards — Waveshare RP2350-PiZero
- * batches with Puya flash among them — ship with QE=0, which leaves the
- * flash's IO2/IO3 as WP#/HOLD# rather than data lines. With PSRAM on the
- * same QSPI bus such a board locks up or fails the PSRAM test as soon as
- * it is overclocked (issue #6). The standalone FLASH_QE_SET_1.uf2
- * fixes it once; doing the same here means nobody has to know about it.
- *
- * QE is non-volatile, so this writes the status register at most once
- * in the chip's life: every later boot reads QE=1 and returns. Only
- * vendors whose QE is bit 1 of SR2, read with 0x35 and written with
- * 0x31, are touched — on e.g. Macronix 0x35 means "enter QPI" instead.
- *
- * The flash is unreadable while it rewrites a status register, so the
- * whole sequence — including the busy poll — runs from RAM with
- * interrupts off. Must run before core 1 is launched.
- *
- * Returns -1 if the vendor is not handled, 0 if QE was already set,
- * 1 if it was set now, and -2 if the write did not take.
- */
-static int __no_inline_not_in_flash_func(flash_ensure_qe)(uint8_t *jedec_mfr) {
-    uint8_t tx[4], rx[4];
-
-    tx[0] = 0x9F; tx[1] = 0; tx[2] = 0; tx[3] = 0;
-    flash_do_cmd(tx, rx, 4);
-    *jedec_mfr = rx[1];
-    switch (rx[1]) {
-    case 0xEF:  // Winbond
-    case 0xC8:  // GigaDevice
-    case 0x85:  // Puya
-    case 0x68:  // Boya
-    case 0x5E:  // Zbit
-        break;
-    case 0x20:  // XMC, but Micron uses 20h too and has no SR2 QE bit
-        if (rx[2] != 0x40 && rx[2] != 0x70) return -1;  // XM25QH memory types
-        break;
-    default:
-        return -1;
-    }
-
-    tx[0] = 0x35; tx[1] = 0;
-    flash_do_cmd(tx, rx, 2);
-    const uint8_t sr2 = rx[1];
-    if (sr2 & 0x02) return 0;
-
-    /* The write: xrip/pico-386's flash_config_init() (drivers/flash-config).
-     * WREN, the SR2 write and the busy poll in one QMI direct-mode session:
-     * flash_do_cmd() per command put XIP back (boot2's replay) while the
-     * chip was still writing its status register. It checks SR1's protection
-     * bits, enters BOOTSEL on a 100 ms busy timeout, and leaves the ROM's
-     * quad read mode at divider 12 (set_flash_timings follows). */
-    return flash_config_init() ? 1 : -2;
-}
-
-static void flash_qe_fixup(void) {
-    uint8_t mfr;
-    uint32_t irq = save_and_disable_interrupts();
-    int r = flash_ensure_qe(&mfr);
-    restore_interrupts(irq);
-
-    if (r == 1)
-        printf("Flash (JEDEC %02X): Quad Enable bit was off, now set\n", mfr);
-    else if (r == -2)
-        printf("WARNING: flash (JEDEC %02X) did not accept the Quad Enable bit\n", mfr);
-    else
-        DBG_PRINT("Flash JEDEC %02X: QE %s\n", mfr, r == 0 ? "set" : "not checked");
-}
-
-/* the flash timing boot2 left, and the clock it was for (main(), before any
- * change): RXDELAY scales from it */
-static uint32_t boot_flash_timing, boot_flash_hz;
-
-// Flash timing configuration for overclocking
-void __no_inline_not_in_flash_func(set_flash_timings)(int cpu_mhz, int cfg_flash) {
-    const int clock_hz = cpu_mhz * 1000000;
-    const int max_flash_freq = cfg_flash * 1000000;
-
-    int divisor = (clock_hz + max_flash_freq - (max_flash_freq >> 4) - 1) / max_flash_freq;
-    if (divisor == 1 && clock_hz >= 166000000) {
-        divisor = 2;
-    }
-
-    /* RXDELAY (half clk_sys cycles) is 3 bits. Up to divider 7, the divider
-     * itself (+1 over 100 MHz), as it always was. Past that, that value went
-     * into the reserved bit 11 and left RXDELAY 0: 8 at 504 MHz / 66 MHz.
-     * There, boot2's delay at the new clock (xrip/pico-386's
-     * flash_timing_for_clock() scaling), at most 7. The scaling is not used
-     * below: at 378 MHz / 84 MHz (divider 5) it gives 6, over half an SCK
-     * period, and the board hung; at 504 / 66 its 7 is checked. */
-    int rxdelay = divisor;
-    if (clock_hz / divisor > 100000000 && clock_hz >= 166000000) {
-        rxdelay += 1;
-    }
-    if (rxdelay > 7) {
-        const uint32_t boot_rx = (boot_flash_timing & QMI_M0_TIMING_RXDELAY_BITS) >> QMI_M0_TIMING_RXDELAY_LSB;
-        const uint32_t boot_mhz = boot_flash_hz / 1000000u;     /* (32 bits: UDIV, no call into flash) */
-        rxdelay = boot_mhz ? (int)((boot_rx * (uint32_t)cpu_mhz + boot_mhz - 1) / boot_mhz) : 7;
-        if (rxdelay > 7)
-            rxdelay = 7;
-    }
-
-    qmi_hw->m[0].timing = 0x60007000 |
-                        rxdelay << QMI_M0_TIMING_RXDELAY_LSB |
-                        divisor << QMI_M0_TIMING_CLKDIV_LSB;
-}
-
-static void configure_clocks(void) {
-#if CPU_CLOCK_MHZ > 252
-    // Overclock: disable voltage limit and set higher voltage
-    DBG_PRINT("Configuring overclock: %d MHz @ %s\n", CPU_CLOCK_MHZ,
-           CPU_CLOCK_MHZ >= 504 ? "1.65V" :
-           CPU_CLOCK_MHZ >= 378 ? "1.60V" : "1.50V");
-
-    vreg_disable_voltage_limit();
-    vreg_set_voltage(CPU_VOLTAGE);
-    current_vreg_mv = vreg_to_mv(CPU_VOLTAGE);
-    sleep_ms(100);  // Stabilization delay
-
-    // Configure flash timing BEFORE changing clock
-    set_flash_timings(CPU_CLOCK_MHZ, FLASH_MAX_FREQ_MHZ);
-#endif
-
-    // Set system clock
-    set_sys_clock_khz(CPU_CLOCK_MHZ * 1000, false);
-    console_reclock();
-
-    DBG_PRINT("System clock: %lu MHz\n", clock_get_hz(clk_sys) / 1000000);
-}
-
-/**
- * Get voltage for CPU frequency
- */
-static enum vreg_voltage get_voltage_for_freq(int mhz) {
-    int v = config_get_voltage();
-    if (v >= 0) return (enum vreg_voltage)v;  /* user override */
-    /* auto: safe defaults per frequency */
-    if (mhz > 504) return VREG_VOLTAGE_1_65;
-    if (mhz >= 378) return VREG_VOLTAGE_1_60;
-    return VREG_VOLTAGE_1_50;
-}
-
-/**
- * Reconfigure clocks at runtime based on INI settings.
- * This function MUST run from RAM, not flash.
- */
-static void __no_inline_not_in_flash_func(reconfigure_clocks)(int cpu_mhz, int psram_mhz, uint psram_pin, int cfg_flash) {
-    int current_mhz = clock_get_hz(clk_sys) / 1000000;
-
-    DBG_PRINT("Reconfiguring clocks: %d MHz -> %d MHz, PSRAM: %d MHz, FLASH: %d\n",
-              current_mhz, cpu_mhz, psram_mhz, cfg_flash);
-
-    enum vreg_voltage new_voltage = get_voltage_for_freq(cpu_mhz);
-    uint16_t new_vreg_mv = vreg_to_mv(new_voltage);
-
-    // Only change system clock if CPU frequency actually differs.
-    // Unnecessary PLL reconfiguration disrupts PIO timing (HDMI, audio).
-    if (cpu_mhz != current_mhz) {
-        bool lowering = (cpu_mhz < current_mhz);
-
-        if (lowering) {
-            // LOWERING: clock first, then voltage (safe order)
-            set_flash_timings(cpu_mhz, cfg_flash);
-            set_sys_clock_khz(cpu_mhz * 1000, false);
-            sleep_ms(10);
-            vreg_set_voltage(new_voltage);
-            current_vreg_mv = new_vreg_mv;
-        } else {
-            // RAISING: voltage first, then clock (safe order)
-            vreg_disable_voltage_limit();
-            vreg_set_voltage(new_voltage);
-            current_vreg_mv = new_vreg_mv;
-            sleep_ms(50);  // Stabilization delay
-            set_flash_timings(cpu_mhz, cfg_flash);
-            set_sys_clock_khz(cpu_mhz * 1000, false);
-        }
-        console_reclock();
-    } else if (current_vreg_mv != new_vreg_mv) {
-        // HDMI may already have pinned clk_sys at 504 MHz. Voltage still has
-        // to follow config.ini without needlessly reprogramming the PLLs.
-        vreg_disable_voltage_limit();
-        vreg_set_voltage(new_voltage);
-        current_vreg_mv = new_vreg_mv;
-        sleep_ms(50);
-    }
-
-    // Re-initialize PSRAM with the new frequency
-    psram_init_with_freq(psram_pin, psram_mhz);
-
-    // Recalculate VGA PIO clock divider (vga_hw_init ran before this call)
-    vga_hw_reclock();
-
-    DBG_PRINT("Clock reconfiguration complete: %lu MHz\n", clock_get_hz(clk_sys) / 1000000);
-}
-
-//=============================================================================
 // Hardware Initialization
 //=============================================================================
 static void core1_entry(void);
+uint32_t core1_stack[512];     /* (file scope: "~C c1stack~" reads its paint) */
 static bool init_hardware(void) {
-    // Before the overclock and before PSRAM: on flash shipped with QE=0
-    // both fail (see flash_ensure_qe)
-    flash_qe_fixup();
-
-    // Configure clocks (including overclock if enabled)
-    configure_clocks();
-
-    // Initialize PSRAM first
-    DBG_PRINT("Initializing PSRAM...\n");
-    uint psram_pin = get_psram_pin();
-    DBG_PRINT("  PSRAM CS pin: GPIO%d\n", psram_pin);
-    psram_init(psram_pin);
+    /* clocks, flash timing, PSRAM: frank-sdk's, before main() */
+    const size_t detected_psram = frank_psram_size();
 #if GFX_SPLIT
     /* (the VGA memory's top, PSRAM under the native arena: gfx_mem.h) */
     _Static_assert(GFX_HI_ADDR == PSRAM_BASE_ADDR + (8u << 20) - FDOS_ARENA_BYTES - GFX_HI_BYTES,
                    "gfx_mem.h: GFX_HI_ADDR");
     _Static_assert(GFX_PSRAM_BYTES == GFX_HI_BYTES, "jit16.h: GFX_PSRAM_BYTES");
-    memset(gfx_hi, 0, GFX_HI_BYTES);
-#endif
-    uint8_t psram_mfid, psram_kgd;
-    psram_get_id(&psram_mfid, &psram_kgd);
-    DBG_PRINT("  PSRAM ID: MF %02X KGD %02X%s\n", psram_mfid, psram_kgd,
-              psram_kgd == 0x5D ? "" : " (expected 5D: no PSRAM on this CS?)");
-
-    /*
-     * Some boards' PSRAM does not hold the configured clock with the
-     * default sampling delay (#6). Rather than stop dead, step down until
-     * the part answers, and keep that as a cap for every later re-init.
-     */
-    size_t detected_psram = psram_detect_size();
-    static const int psram_fallback_mhz[] = { 84, 66, 33 };
-    for (unsigned i = 0; detected_psram < (1u << 20) && i < count_of(psram_fallback_mhz); i++) {
-        if (psram_fallback_mhz[i] >= PSRAM_MAX_FREQ_MHZ) continue;
-        printf("PSRAM not detected (read back %08lX), retrying at %d MHz\n",
-               (unsigned long)psram_probe_readback(), psram_fallback_mhz[i]);
-        psram_init_with_freq(psram_pin, psram_fallback_mhz[i]);
-        detected_psram = psram_detect_size();
-        if (detected_psram >= (1u << 20)) {
-            psram_set_freq_cap(psram_fallback_mhz[i]);
-            printf("WARNING: PSRAM only works at %d MHz or below on this board\n",
-                   psram_fallback_mhz[i]);
-        }
-    }
-#ifdef BOARD_PC
-    /*
-     * The PC layout covers two boards: a Pico 2 in the PICO-PC carrier and
-     * the Olimex RP2350pc (RP2350B). Should the PSRAM not be on the pin
-     * chosen above, try the other candidate before giving up (#10).
-     */
-    if (detected_psram < (1u << 20)) {
-        uint alt = (psram_pin == 8) ? 47 : 8;
-        printf("PSRAM not found on GPIO%u, trying GPIO%u\n", psram_pin, alt);
-        gpio_set_function(psram_pin, GPIO_FUNC_NULL);
-        psram_set_freq_cap(0);
-        psram_init(alt);
-        psram_get_id(&psram_mfid, &psram_kgd);
-        DBG_PRINT("  PSRAM ID on GPIO%u: MF %02X KGD %02X\n", alt, psram_mfid, psram_kgd);
-        detected_psram = psram_detect_size();
-        if (detected_psram >= (1u << 20)) {
-            psram_pin = alt;
-            psram_cs_override = (int)alt;
-            printf("PSRAM found on GPIO%u\n", alt);
-        }
-    }
+    if (detected_psram >= (8u << 20))
+        memset(gfx_hi, 0, GFX_HI_BYTES);
 #endif
     if (detected_psram < (1u << 20)) {
-        printf("ERROR: QSPI PSRAM not detected or smaller than 1 MiB! "
-               "(ID %02X/%02X, read back %08lX)\n",
-               psram_mfid, psram_kgd, (unsigned long)psram_probe_readback());
-        // Can't show visual error - VGA not ready yet
+        printf("ERROR: no QSPI PSRAM (or under 1 MB)\n");
         return false;
     }
-    DBG_PRINT("  QSPI PSRAM detected: %lu MiB\n",
-              (unsigned long)(detected_psram >> 20));
 
-    // Mount SD before video/audio so persistent output overrides can be read
-    // before either backend claims its pins.
-    DBG_PRINT("Initializing SD card...\n");
-#ifdef SDIO_PIN_CMD
-    DBG_PRINT("  SDIO 4-bit: CMD GPIO%d, CLK GPIO%d, DAT0-3 GPIO%d-%d\n",
-              SDIO_PIN_CMD, SDIO_PIN_CLK, SDIO_PIN_D0, SDIO_PIN_D0 + 3);
-#else
-    DBG_PRINT("  SCK GPIO%d, MOSI GPIO%d, MISO GPIO%d, CS GPIO%d%s\n",
-              SDCARD_PIN_SPI0_SCK, SDCARD_PIN_SPI0_MOSI, SDCARD_PIN_SPI0_MISO,
-              SDCARD_PIN_SPI0_CS, board_is_rp2350pc() ? " (Olimex RP2350pc)" : "");
-#endif
-    FRESULT res = f_mount(&fatfs, "", 1);
-#ifdef SDIO_PIN_CMD
-    /* frank-react's platform_mount_sd: a card can miss its first SDIO
-     * bring-up after a reset; it answers within a few retries. */
-    for (int attempt = 0; attempt < 6 && res != FR_OK; attempt++) {
-        sleep_ms(50 << attempt);
-        res = f_mount(&fatfs, "", 1);
-    }
-#endif
+    // The card before the video: its settings may choose the outputs
+    const FRESULT res = frank_sd_mount();
+
+    // Load frank-386-specific settings from the per-platform INI
     if (res == FR_OK) {
         FIL *const fpp = &util_fil;
-        if (f_open(fpp, VIDEO_MARKER_VGA, FA_READ) == FR_OK) {
-            vga_hw_set_boot_output(true);
-            f_close(fpp);
-        } else if (f_open(fpp, VIDEO_MARKER_HDMI, FA_READ) == FR_OK) {
-            vga_hw_set_boot_output(false);
+        if (f_open(fpp, CONFIG_FILE_PATH, FA_READ) == FR_OK ||
+            f_open(fpp, CONFIG_LEGACY_PATH, FA_READ) == FR_OK ||
+            f_open(fpp, "386/config.ini", FA_READ) == FR_OK) {
+            FSIZE_t size = f_size(fpp);
+            char *content = malloc(size + 1);
+            if (content) {
+                UINT bytes_read;
+                if (f_read(fpp, content, size, &bytes_read) == FR_OK) {
+                    content[bytes_read] = '\0';
+                    ini_parse_string(content, parse_frank_386_ini, NULL);
+                }
+                free(content);
+            }
             f_close(fpp);
         }
-#if HAS_AUDIO_I2S && HAS_AUDIO_PWM
-        if (f_open(fpp, AUDIO_MARKER_I2S, FA_READ) == FR_OK) {
-            audio_set_boot_output(AUDIO_OUTPUT_I2S);
-            f_close(fpp);
-        } else if (f_open(fpp, AUDIO_MARKER_PWM, FA_READ) == FR_OK) {
-            audio_set_boot_output(AUDIO_OUTPUT_PWM);
-            f_close(fpp);
-        }
-#endif
+        frankdos_overrides();
     }
 
-    // The video driver's 8 KB block off the top of the heap (aligned there by
-    // itself, see hdmi.c), then the heap grown to its new end in one go.
-    // Here, while core 0 is the only one allocating.
-    {
-        extern void *video_ram_block, *heap_reserve_top(size_t size);
+    // Video on core 1 (its line interrupt there), then sound on core 0
+    {   /* the heap grown to its end in one go, while core 0 alone allocates */
         extern void heap_grow_all(void);
-        video_ram_block = heap_reserve_top(8192);
         heap_grow_all();
     }
-
-    // Initialize video/audio early so SD errors can be shown on screen.
-    multicore_launch_core1(core1_entry);
-
-    while(!vga_initialized) {
+    {   /* core 1's stack: 2 KB of main RAM (SCRATCH_Y is core 0's, which the
+         * console's sscanf and the kernel's native calls need all of) */
+        for (unsigned i = 0; i < count_of(core1_stack); i++) core1_stack[i] = 0xC0DE51ACu;
+        multicore_launch_core1_with_stack(core1_entry, core1_stack, sizeof core1_stack);
+    }
+    while (!vga_initialized) {
         sleep_ms(1);
         __dmb();
     }
-    __dmb();
+    audio_init(config_get_audio_out());
+    audio_set_volume(config_get_volume());
+    audio_set_enabled(true);
+    config_clear_changes();
 
     if (res != FR_OK) {
         char detail[32];
@@ -1179,140 +740,8 @@ static bool init_hardware(void) {
         show_error_screen(" SD Card Error ", "Failed to mount SD card.", detail);
         // show_error_screen never returns
     }
-    DBG_PRINT("  SD card mounted\n");
 
-
-    // Load frank-386-specific hardware settings from the per-platform INI
-    // This allows cpu_freq and psram_freq to be configured
-    {
-        FIL *const fpp = &util_fil;
-        char *content = NULL;
-
-        if (f_open(fpp, CONFIG_FILE_PATH, FA_READ) == FR_OK ||
-            f_open(fpp, CONFIG_LEGACY_PATH, FA_READ) == FR_OK ||
-            f_open(fpp, "386/config.ini", FA_READ) == FR_OK) {
-            FSIZE_t size = f_size(fpp);
-            content = malloc(size + 1);
-            if (content) {
-                UINT bytes_read;
-                if (f_read(fpp, content, size, &bytes_read) == FR_OK) {
-                    content[bytes_read] = '\0';
-                    // Parse just the [frank-386] section
-                    ini_parse_string(content, parse_frank_386_ini, NULL);
-                }
-                free(content);
-            }
-            f_close(fpp);
-            DBG_PRINT("  Loaded config.ini\n");
-        } else {
-            show_warning_screen(" Warning ", "Platform config.ini not found, using defaults.", 2000);
-        }
-        frankdos_overrides();
-
-        // Check if clock reconfiguration is needed
-        int cfg_cpu = config_get_cpu_freq();
-        int cfg_psram = config_get_psram_freq();
-        int cfg_flash = config_get_flash_freq();
-        // If HDMI boosted the clock (to 504 MHz for jitter-free TMDS),
-        // keep it — only reconfigure PSRAM frequency.
-        extern bool SELECT_VGA;
-        int cur_mhz = clock_get_hz(clk_sys) / 1000000;
-        if (!SELECT_VGA && cur_mhz > cfg_cpu) {
-            cfg_cpu = cur_mhz;  // preserve HDMI-boosted clock
-        }
-#ifdef PIN_CLOCKS
-        /* Ignore the SD card's cpu_freq/psram_freq so a clock-scaling
-         * A/B actually varies the clock. config.ini raises this board to
-         * 504 MHz, which would silently flatten every arm of the test. */
-        (void)cfg_cpu; (void)cfg_flash;
-        reconfigure_clocks(CPU_CLOCK_MHZ, PSRAM_MAX_FREQ_MHZ, psram_pin, FLASH_MAX_FREQ_MHZ);
-        DBG_PRINT("  Clocks pinned to build settings: CPU %d, PSRAM %d\n",
-                  CPU_CLOCK_MHZ, PSRAM_MAX_FREQ_MHZ);
-#else
-        if (cfg_cpu != CPU_CLOCK_MHZ || cfg_psram != PSRAM_MAX_FREQ_MHZ ||
-            cfg_flash != FLASH_MAX_FREQ_MHZ ||
-            current_vreg_mv != vreg_to_mv(get_voltage_for_freq(cfg_cpu))) {
-            reconfigure_clocks(cfg_cpu, cfg_psram, psram_pin, cfg_flash);
-        }
-        printf("Flash timing: boot %08lx at %lu MHz, now %08lx at %lu MHz\n",
-               (unsigned long)boot_flash_timing, (unsigned long)(boot_flash_hz / 1000000u),
-               (unsigned long)qmi_hw->m[0].timing, (unsigned long)(clock_get_hz(clk_sys) / 1000000u));
-#endif
-    }
-
-#ifdef SDIO_PIN_CMD
-    /* clk_sys is final: the SDIO clock was divided from the boot one (at
-     * 378 -> 504 MHz a 75.6 MHz card clock became 100.8), and the slave's
-     * link times itself from clk_sys on both chips */
-    {
-        extern void sd_clock_changed(void);
-        sd_clock_changed();
-    }
-#endif
-#if SD_SLAVE_CACHE
-    sc_start();
-#endif
-
-    /* The configured PSRAM clock is now final. Re-detect at that frequency so
-     * the capacity used by the emulator is validated under the actual runtime
-     * timing rather than only at the build-time default. */
-    detected_psram = psram_detect_size();
-    if (detected_psram < (1u << 20)) {
-        printf("ERROR: QSPI PSRAM failed detection at configured frequency!\n");
-        return false;
-    }
-    int psram_mhz_eff = config_get_psram_freq();
-    if (psram_get_freq_cap() > 0 && psram_mhz_eff > psram_get_freq_cap())
-        psram_mhz_eff = psram_get_freq_cap();
-    DBG_PRINT("  QSPI PSRAM usable: %lu MiB at %d MHz\n",
-              (unsigned long)(detected_psram >> 20), psram_mhz_eff);
-
-#ifdef BOARD_HAS_PS2
-    // Initialize unified PS/2 driver (keyboard + mouse on shared PIO)
-    DBG_PRINT("Initializing PS/2 (unified driver)...\n");
-    if (board_is_rp2350pc()) {
-        DBG_PRINT("Olimex RP2350pc: no PS/2 port, skipping PS/2\n");
-    } else {
-        DBG_PRINT("  Keyboard CLK: GPIO%d, DATA: GPIO%d\n", PS2_PIN_CLK, PS2_PIN_DATA);
-        DBG_PRINT("  Mouse    CLK: GPIO%d, DATA: GPIO%d\n", PS2_MOUSE_CLK, PS2_MOUSE_DATA);
-        if (!ps2_init(PIO_PS2KBD, PS2_PIN_CLK, PS2_MOUSE_CLK)) {
-            printf("WARNING: PS/2 PIO init failed\n");
-        }
-
-        // Initialize PS/2 keyboard wrapper (uses unified driver for PIO)
-        ps2kbd_init();
-
-        // Initialize PS/2 mouse device (reset, detect IntelliMouse, enable streaming)
-        ps2_mouse_init_device();
-    }
-#else
-    DBG_PRINT("PS/2 not present on this board; USB HID is the only input\n");
-#endif
-
-    // Initialize USB HID keyboard (if enabled)
-#ifdef USB_HID_ENABLED
-    DBG_PRINT("Initializing USB HID keyboard...\n");
-    usbkbd_init();
-#endif
-
-    // Initialize NES/SNES gamepad (if pins defined for this board)
-#ifdef NESPAD_GPIO_CLK
-    if (board_is_rp2350pc()) {
-        // GPIO9, the pad's latch on the PICO-PC, is the SD chip select here
-        DBG_PRINT("Olimex RP2350pc: skipping NES gamepad (pins in use)\n");
-    } else {
-    DBG_PRINT("Initializing NES gamepad...\n");
-    DBG_PRINT("  CLK: GPIO%d, DATA: GPIO%d, LATCH: GPIO%d\n",
-              NESPAD_GPIO_CLK, NESPAD_GPIO_DATA, NESPAD_GPIO_LATCH);
-    if (nespad_begin(clock_get_hz(clk_sys) / 1000,
-                     NESPAD_GPIO_CLK, NESPAD_GPIO_DATA, NESPAD_GPIO_LATCH)) {
-        DBG_PRINT("  NES gamepad initialized\n");
-    } else {
-        DBG_PRINT("  NES gamepad init failed (PIO unavailable)\n");
-    }
-    }
-#endif
-
+    frank_input_init();
     return true;
 }
 
@@ -1339,55 +768,17 @@ static bool init_emulator(void) {
     DBG_PRINT("  Floppy B: %s\n", config.fdd[1] ? config.fdd[1] : "(none)");
 
     DBG_PRINT("  QSPI PSRAM: %lu KB; guest RAM: %lu KB\n",
-              (unsigned long)(psram_get_size() / 1024),
+              (unsigned long)(frank_psram_size() / 1024),
               (unsigned long)(config.mem_size / 1024));
 
-#if REMOTE_MEM
-    /* Claim a window of the slave's SRAM immediately above local RAM.
-     * Measured at 89 cycles per access against 182 for the master's own
-     * PSRAM, so this region is twice as fast as the memory below it.
-     *
-     * Done before pc_new() because it extends phys_mem_size, and that is
-     * what lets load/store pass these addresses through to the
-     * dispatch in pload/pstore. */
-    {
-        uint32_t rbytes = remote_mem_init((uint32_t)config.mem_size,
-                                          REMOTE_MEM_BYTES);
-        if (rbytes) {
-            g_bench[5] = remote_mem_selftest();
-            g_bench[4] = remote_mem_rtt();
-            config.mem_size += rbytes;
-            DBG_PRINT("  Remote tier: +%lu KB (total %ld MB)\n",
-                      (unsigned long)(rbytes / 1024u),
-                      config.mem_size / (1024 * 1024));
-        } else {
-            DBG_PRINT("  Remote tier unavailable; PSRAM only\n");
-        }
-    }
-#endif
 
-    /*
-     * Bring up the slave's sector cache.
-     *
-     * Placed here, not in init_hardware(): the link's PIO divider is
-     * derived from clk_sys when the state machines are configured, and
-     * config.ini raises this board from 378 to 504 MHz during hardware
-     * init. This is also the call site where the remote-memory tier was
-     * known to work, which matters because an earlier placement inside
-     * init_hardware() hung the boot.
-     *
-     * Harmless with no slave attached: the cache stays disabled and
-     * every access goes to the card as before.
-     */
-    dc_init();
 
     // Create PC instance
     DBG_PRINT("\nCreating PC instance...\n");
 #if EXEC1_OVERLAY
-    /* the CPU in SRAM: the classic interpreter, the JIT or the fast loops (frankdos.ini jit=0/1/2) */
+    /* the CPU in SRAM: the classic interpreter, the fast loops or the x86 JIT (frankdos.ini jit=0/2/4) */
     cpui386_select_core(config_get_jit());
-    DBG_PRINT("CPU: %s\n", config_get_jit() == 4 ? "x86 JIT" : config_get_jit() == 3 ? "16-bit block engine" :
-              config_get_jit() == 2 ? "16-bit fast loop" : config_get_jit() ? "real-mode JIT" : "classic interpreter");
+    DBG_PRINT("CPU: %s\n", config_get_jit() == 4 ? "x86 JIT" : config_get_jit() == 2 ? "fast loops" : "classic interpreter");
 #endif
     /* the disk images are INT 13h's (hle/int13.c), not an emulated controller's;
      * boot=sd (frankdos.ini): no hard disk image, the SD card is C: */
@@ -1396,8 +787,10 @@ static bool init_emulator(void) {
     hle_boot_sd = config_get_boot_sd();
     if (hle_boot_sd)
         netredirect_set_letter('C');
-    int13_set_images(image_dir, config.fdd[0], config.fdd[1],
-                     hle_boot_sd ? NULL : config.ata[0], hle_boot_sd ? NULL : config.ata[1]);
+    frank_watchdog_feed();
+    if (config.images && config.images[0])
+        image_dir = config.images;      /* (config.ini's images=: as Setup saved it) */
+    int13_set_images(image_dir, config.fdd[0], config.fdd[1], config.ata[0], config.ata[1]);
     for (int i = 0; i < 4; i++)
         config.ata[i] = NULL;
     config.fdd[0] = config.fdd[1] = NULL;
@@ -1410,11 +803,6 @@ static bool init_emulator(void) {
 #if GFX_SPLIT
     config.mem_size -= GFX_HI_BYTES;        /* (the VGA memory's top, under the arena: gfx_mem.h) */
 #endif
-#if JIT16 && !CPU_XLAT
-    /* the JIT's store of compiled blocks, under the kernel's data (jit16.h) */
-    if (config_get_jit() == 1)
-        config.mem_size -= JIT_STORE_BYTES;
-#endif
 #if XJIT_ENABLE && EXEC1_OVERLAY
     /* (jit=4 with frk=KB: the .FRK sidecars' store under the block table, src/frk.h) */
     const uint32_t frk_bytes = config_get_jit() == 4 ? ((uint32_t)config_get_frk() + 63u) / 64u * 65536u : 0;
@@ -1422,10 +810,6 @@ static bool init_emulator(void) {
         config.mem_size -= XJ_PSRAM_BYTES + frk_bytes;
 #endif
     pc = pc_new(vga_redraw, platform_poll, NULL, NULL, &config);
-#if JIT16 && !CPU_XLAT
-    if (config_get_jit() == 1)
-        jit_store_init((uint8_t *)PSRAM_BASE_ADDR + (8u << 20) - FDOS_ARENA_BYTES - GFX_PSRAM_BYTES - JIT_STORE_BYTES, JIT_STORE_BYTES);
-#endif
 #if XJIT_ENABLE && EXEC1_OVERLAY
     if (config_get_jit() == 4)
         xj_psram_init((uint8_t *)PSRAM_BASE_ADDR + (8u << 20) - FDOS_ARENA_BYTES - GFX_PSRAM_BYTES - XJ_PSRAM_BYTES);
@@ -1447,7 +831,7 @@ static bool init_emulator(void) {
 
     // Give ISR direct access to VGA register state.
     // From this point the ISR reads cr[], ar[] at the right moment.
-    vga_hw_set_vga_state(pc->vga);
+    video_out_set_vga_state(pc->vga);
 
     // Ensure emulator starts unpaused
     pc->paused = 0;
@@ -1456,9 +840,6 @@ static bool init_emulator(void) {
     DBG_PRINT("Initializing Disk UI...\n");
     diskui_init();
 
-    // Initialize settings UI
-    DBG_PRINT("Initializing Settings UI...\n");
-    settingsui_init();
 
     // Initialize config save module with current values from PCConfig
     // (these override INI values if not present in [frank-386] section)
@@ -1484,46 +865,17 @@ static bool init_emulator(void) {
               pc->tandy_enabled, pc->covox_enabled, pc->dss_enabled, pc->mouse_enabled);
 
     // No SeaBIOS or VGA BIOS: the machine is brought up natively (hle/boot.c)
+    frank_watchdog_feed();
     hle_boot(pc);
+    frank_watchdog_feed();
 
     return true;
 }
 
-/* The PSRAM out of QPI mode and the watchdog's reset, all from RAM: a
- * flash read right after psram_reset_to_spi() has come back garbled
- * (watchdog_reboot's literal pool; the board locked up), so nothing in
- * between reads the flash. watchdog_reboot(0, 0, 0)'s register writes. */
-static void __no_inline_not_in_flash_func(reboot_from_ram)(void) {
-    psram_reset_to_spi();
-    hw_clear_bits(&watchdog_hw->ctrl, WATCHDOG_CTRL_ENABLE_BITS);
-    watchdog_hw->scratch[4] = 0;        /* (a plain boot, not to a PC) */
-    hw_set_bits(&psm_hw->wdsel, PSM_WDSEL_BITS & ~(PSM_WDSEL_ROSC_BITS | PSM_WDSEL_XOSC_BITS));
-    hw_clear_bits(&watchdog_hw->ctrl, WATCHDOG_CTRL_PAUSE_DBG0_BITS | WATCHDOG_CTRL_PAUSE_DBG1_BITS |
-                                      WATCHDOG_CTRL_PAUSE_JTAG_BITS);
-    hw_set_bits(&watchdog_hw->ctrl, WATCHDOG_CTRL_TRIGGER_BITS);
-    for (;;)
-        __asm volatile ("" ::: "memory");
-}
-
-/* Every software reboot goes through here (frank-ecat's platform_reboot):
- * core 1 is stopped (it may be reading PSRAM) and the PSRAM taken out of
- * QPI mode first, or the boot ROM cannot read the flash after a warm reset. */
+/* Every software reboot goes through frank-sdk's frank_reboot_clean: core 1
+ * stopped, the PSRAM out of QPI mode, the boot ROM's clocks and flash timing */
 void __attribute__((noreturn)) platform_reboot(bool bootsel) {
-    if (get_core_num() == 0) {
-        /* forced off, then released: it restarts into the boot ROM, which
-         * waits for a launch. Left forced off, the bit survives the reboot. */
-        hw_set_bits(&psm_hw->frce_off, PSM_FRCE_OFF_PROC1_BITS);
-        while (!(psm_hw->frce_off & PSM_FRCE_OFF_PROC1_BITS)) tight_loop_contents();
-        busy_wait_us(10);
-        hw_clear_bits(&psm_hw->frce_off, PSM_FRCE_OFF_PROC1_BITS);
-        busy_wait_us(10);
-    }
-    save_and_disable_interrupts();
-    if (!bootsel)
-        reboot_from_ram();
-    psram_reset_to_spi();
-    reset_usb_boot(0, 0);
-    while (1) tight_loop_contents();
+    frank_reboot_clean(bootsel);
 }
 
 /* "~C put PATH SIZE~", then SIZE raw bytes: a file to the SD card, made
@@ -1572,26 +924,42 @@ static void console_cmd(char *line) {
         console_put(path, size);
     else if (!strncmp(line, "type ", 5))
         autotype_text(line + 5);
+    else if (!strncmp(line, "key ", 4)) {      /* "key N" or "key M+N": Linux keycodes, M held */
+        char *end;
+        int m = 0, n = (int)strtol(line + 4, &end, 10);
+        if (*end == '+') {
+            m = n;
+            n = (int)strtol(end + 1, &end, 10);
+        }
+        if (m) console_key(1, m);
+        console_key(1, n);
+        sleep_ms(30);
+        console_key(0, n);
+        if (m) console_key(0, m);
+        printf("key %d+%d\n", m, n);
+    }
     else if (sscanf(line, "insert %c %199s", &(char){0}, path) == 2 &&
              (line[7] == 'a' || line[7] == 'b' || line[7] == 'A' || line[7] == 'B')) {
-        /* a floppy image from the card's 386/ into A: or B: (the disk UI's insertdisk) */
+        /* a floppy image (a name in the images' directory, 386/) into A: or
+         * B: at once, as the Disk Manager does; config.ini saved with it */
         int drive = (line[7] | 0x20) - 'a';
-        printf("insert %c: %s: %s\n", 'A' + drive, path, insertdisk(drive, true, false, path) ? "ok" : "failed");
+        const bool ok = int13_change_image(drive, path);
+        if (ok) config_save_disks();
+        printf("insert %c: %s: %s\n", 'A' + drive, path, ok ? "ok" : "failed");
     }
     else if (!strncmp(line, "eject ", 6) &&
              (line[6] == 'a' || line[6] == 'b' || line[6] == 'A' || line[6] == 'B')) {
         /* the floppy out of A: or B:, and config.ini saved without it */
         int drive = (line[6] | 0x20) - 'a';
-        ejectdisk(drive, true);
-        config_save_all();
+        int13_change_image(drive, NULL);
+        config_save_disks();
         printf("eject %c: saved\n", 'A' + drive);
     }
     else if (sscanf(line, "jit %d", &(int){0}) == 1) {   /* the jit setting, saved: at the next boot */
-        /* into frankdos.ini, its jit= line only: config_save_all() would write
-         * a config.ini of its own, without the disks INT 13h took over */
-        int on = atoi(line + 4);           /* 0 classic, 1 the JIT, 2 the fast loops, 3 the 16-bit block engine, 4 the x86 JIT */
-        if (on < 0 || on > 4)
-            on = 1;
+        /* into frankdos.ini, its jit= line only (the rest of the file as it is) */
+        int on = atoi(line + 4);           /* 0 the classic interpreter, 2 the fast loops, 4 the x86 JIT */
+        if (on != 0 && on != 4)
+            on = 2;
         FIL *const fp = &util_fil;
         static char ini[1024] __attribute__((section(".psram_bss"))), out[1100] __attribute__((section(".psram_bss")));
         UINT n = 0;
@@ -1645,19 +1013,25 @@ static void console_cmd(char *line) {
         if (pc && pc->mouse)
             ps2_mouse_event(pc->mouse, dx, dy, 0, b);
     }
+    else if (!strcmp(line, "audio")) {        /* the sound path: what the output took, what the mixer made */
+        extern volatile uint32_t audio_frames_heard;
+        printf("audio: %s, %lu frames played, room for %u, %lu frames not silent\n", audio_output_name(),
+               (unsigned long)frank_audio_consumed(), frank_audio_free(), (unsigned long)audio_frames_heard);
+    }
+    else if (!strcmp(line, "beep")) {          /* half a second of 880 Hz from the PC speaker */
+        if (pc) hle_beep(pc, 880, 500);
+        printf("beep\n");
+    }
+    else if (!strcmp(line, "vstat")) {         /* the HDMI line IRQ: its longest run since the last vstat */
+        extern volatile uint32_t psxv_irq_max_us, psxv_resyncs, psxv_frame_count;
+        extern volatile uint32_t psxv_late __attribute__((weak));     /* (HSTX's only) */
+        printf("vstat: frame %lu, line IRQ max %lu us, late %lu, resyncs %lu\n", (unsigned long)psxv_frame_count,
+               (unsigned long)psxv_irq_max_us, &psxv_late ? (unsigned long)psxv_late : 0ul, (unsigned long)psxv_resyncs);
+        psxv_irq_max_us = 0;
+    }
     else if (!strcmp(line, "screen")) {        /* the text screen, as text */
         hle_screen();
     }
-#if CPU_XLAT
-    else if (sscanf(line, "xlat %d", &(int){0}) == 1) {   /* the translator (jit=1): 0 off, 1 on, 2 no ROM escapes, 3 no loop cuts */
-        extern bool xh_enabled, xh_no_escape, xh_no_cut;
-        int m = atoi(line + 5);
-        xh_enabled = m != 0;
-        xh_no_escape = m == 2;
-        xh_no_cut = m == 3;
-        printf("xlat %d\n", m);
-    }
-#endif
 #if XJIT_ENABLE && FCORE_ENABLE
     else if (sscanf(line, "xjhot %d", &(int){0}) == 1) {   /* jit=4: runs before code is translated */
         extern uint8_t fc_hot_runs;
@@ -1696,7 +1070,7 @@ static void console_cmd(char *line) {
         printf("xjzero\n");
     }
 #endif
-    else if (!strcmp(line, "jit")) {             /* the real-mode JIT's counters */
+    else if (!strcmp(line, "jit")) {             /* the x86 JIT's counters (jit=4) */
 #if XJIT_ENABLE
         extern uint32_t xj_stat_blocks, xj_stat_flushes, xj_stat_interp, xj_stat_inval, xj_stat_enter,
             xj_stat_link, xj_stat_smc, xj_stat_slow, xj_stat_ind;
@@ -1726,45 +1100,7 @@ static void console_cmd(char *line) {
 #endif
 #endif
 #endif
-#if FB16_ENABLE
-        extern uint32_t fb_stat_blocks, fb_stat_flushes, fb_stat_interp, fb_stat_fallbacks, fb_stat_inval;
-        printf("blocks: built %lu flushes %lu (by writes %lu) interp %lu fallbacks %lu\n",
-               (unsigned long)fb_stat_blocks, (unsigned long)fb_stat_flushes, (unsigned long)fb_stat_inval,
-               (unsigned long)fb_stat_interp, (unsigned long)fb_stat_fallbacks);
-        extern uint32_t fb_stat_ret[4], fb_stat_ret_ip[4];
-        printf("blocks: returns lookup %lu at %05lx, interp end %lu at %05lx, interp stop %lu at %05lx, mode %lu; stop %d halt %d intr %d\n",
-               (unsigned long)fb_stat_ret[0], (unsigned long)fb_stat_ret_ip[0], (unsigned long)fb_stat_ret[1],
-               (unsigned long)fb_stat_ret_ip[1], (unsigned long)fb_stat_ret[2], (unsigned long)fb_stat_ret_ip[2],
-               (unsigned long)fb_stat_ret[3], pc->cpu->stop, pc->cpu->halt, pc->cpu->intr);
-#endif
-#if CPU_XLAT
-        /* (DnCraptor's translator, src/fdos/xlat) */
-        printf("xlat: entries %lu translations %lu rejects %lu invalidations %lu flushes %lu evictions %lu "
-               "links %lu interp %lu side %lu cold %lu stack_skips %lu alloc_failed %lu code %lu B translate %lu us\n",
-               (unsigned long)xlat_stats.entries, (unsigned long)xlat_stats.translations,
-               (unsigned long)xlat_stats.rejects, (unsigned long)xlat_stats.invalidations,
-               (unsigned long)xlat_stats.flushes, (unsigned long)xlat_stats.evictions,
-               (unsigned long)xlat_stats.links, (unsigned long)xlat_stats.interp,
-               (unsigned long)xlat_stats.side_interp, (unsigned long)xlat_stats.cold,
-               (unsigned long)xlat_stats.stack_skips, (unsigned long)xlat_stats.alloc_failed,
-               (unsigned long)xlat_stats.code_bytes, (unsigned long)xlat_stats.translate_us);
-        extern uint32_t xh_stat_calls, xh_stat_mode, xh_stat_moment, xh_stat_noentry, xh_stat_runs, xh_stat_ran;
-        printf("xlat hook: calls %lu mode %lu moment %lu noentry %lu runs %lu ran %lu\n",
-               (unsigned long)xh_stat_calls, (unsigned long)xh_stat_mode, (unsigned long)xh_stat_moment,
-               (unsigned long)xh_stat_noentry, (unsigned long)xh_stat_runs, (unsigned long)xh_stat_ran);
-        extern uint32_t xh_why[8];
-        printf("xlat why: steps %lu int %lu mode %lu moment %lu invalid %lu deadline %lu sti %lu io %lu\n",
-               (unsigned long)xh_why[0], (unsigned long)xh_why[1], (unsigned long)xh_why[2],
-               (unsigned long)xh_why[3], (unsigned long)xh_why[4], (unsigned long)xh_why[5],
-               (unsigned long)xh_why[6], (unsigned long)xh_why[7]);
-        extern uint32_t xh_esc[3];
-        printf("xlat escapes: run %lu refused %lu ended early %lu\n",
-               (unsigned long)xh_esc[0], (unsigned long)xh_esc[1], (unsigned long)xh_esc[2]);
-        printf("xlat: exits branch %lu budget %lu side %lu stop %lu, guest insns %lu\n",
-               (unsigned long)xlat_stats.exits[0], (unsigned long)xlat_stats.exits[1],
-               (unsigned long)xlat_stats.exits[2], (unsigned long)xlat_stats.exits[3],
-               (unsigned long)xlat_stats.guest_insns);
-#elif JIT16
+#if   JIT16
         extern uint32_t jit_stat_runs, jit_stat_insns, jit_stat_blocks, jit_stat_flushes, jit_stat_bails,
             jit_stat_invals, jit_stat_evicts, jit_stat_rekeys, jit_stat_steps2, jit_stat_recomp;
         extern uint32_t jit_stat_scale;
@@ -1879,11 +1215,6 @@ static void console_cmd(char *line) {
         hle_beep(pc, 880, 1000);
         printf("beep done\n");
     }
-    else if (!strcmp(line, "clocks")) {        /* clk_sys and the flash's QMI timing, boot2's and now */
-        printf("clocks: sys %lu MHz, flash timing boot %08lx at %lu MHz, now %08lx\n",
-               (unsigned long)(clock_get_hz(clk_sys) / 1000000u), (unsigned long)boot_flash_timing,
-               (unsigned long)(boot_flash_hz / 1000000u), (unsigned long)qmi_hw->m[0].timing);
-    }
     else if (!strcmp(line, "mem")) {           /* the SRAM heap's room (platform_rp2350.c) */
         extern void heap_report(void);
         heap_report();
@@ -1896,26 +1227,6 @@ static void console_cmd(char *line) {
     else if (!strcmp(line, "sdbench")) {      /* the card's raw speeds (sd_sdio.c) */
         extern void sd_bench(void);
         sd_bench();
-    }
-#endif
-#if CPU_XLAT
-    else if (!strncmp(line, "watch", 5)) {          /* "watch LIN LEN": a write watchpoint (hex); "watch": its log */
-        extern uint32_t xh_watch_lo, xh_watch_hi, xh_watch_n;
-        extern struct xh_watch_hit { uint16_t cs, ip; uint32_t lin, len, host; } xh_watch_log[16];
-        extern void xh_watch_set(CPU *cpu, uint32_t lin, uint32_t len);
-        unsigned lin, len;
-        if (sscanf(line + 5, "%x %x", &lin, &len) == 2) {
-            xh_watch_set(pc->cpu, lin, len);
-            printf("watch %05x+%x\n", lin, len);
-        } else {
-            printf("watch %05lx-%05lx: %lu hits\n", (unsigned long)xh_watch_lo, (unsigned long)xh_watch_hi,
-                   (unsigned long)xh_watch_n);
-            for (unsigned i = 0; i < 16 && i < xh_watch_n; i++) {
-                const struct xh_watch_hit *h = &xh_watch_log[i];
-                printf("  %05lx+%lu %s %04x:%04x host %08lx\n", (unsigned long)h->lin, (unsigned long)h->len,
-                       h->host ? "host" : "cpu ", h->cs, h->ip, (unsigned long)h->host);
-            }
-        }
     }
 #endif
     else if (sscanf(line, "dbgxms %d", &(int){0}) == 1) {   /* the next N XMS driver calls, logged */
@@ -1954,57 +1265,19 @@ static void console_cmd(char *line) {
         printf("? %s\n", line);
 }
 
-/* Console commands for the bench (bytes from stdio: the UART or USB CDC):
- * "~BOOT~" reboots into BOOTSEL (then picotool load -x), "~RST~" reboots,
- * "~STAT~" prints the HDMI output's counters, "~C ...~" console_cmd. */
-static void console_poll(void) {
-    static const char *const cmds[] = {"~BOOT~", "~RST~", "~STAT~"};
-    static unsigned pos[3];
-    static char cline[256];
-    static int cpos = -1;                /* in a "~C ...~": its length so far */
-    static int cprev;
-    int ch;
-    while ((ch = getchar_timeout_us(0)) >= 0) {
-        if (cpos >= 0) {
-            if (ch == '~') {
-                cline[cpos] = 0;
-                cpos = -1;
-                console_cmd(cline);
-            } else if (cpos < (int)sizeof(cline) - 1)
-                cline[cpos++] = (char)ch;
-            continue;
-        }
-        if (cprev == '~' && ch == 'C') {
-            cprev = 0;
-            if ((ch = getchar_timeout_us(100000)) == ' ') { cpos = 0; continue; }
-            if (ch < 0) continue;
-        }
-        cprev = ch;
-        for (int c = 0; c < 3; c++) {
-            const char *m = cmds[c];
-            pos[c] = (ch == m[pos[c]]) ? pos[c] + 1 : (ch == m[0]);
-            if (m[pos[c]]) continue;
-            pos[c] = 0;
-            if (c == 2) {
-                extern bool SELECT_VGA;
-                if (!SELECT_VGA)
-                    printf("\nHDMI: frames %lu, line IRQ max %lu us, starved frames %lu, "
-                           "restarts %lu, audio underruns %lu, drops %lu\n",
-                           (unsigned long)hdmi_frame_count, (unsigned long)hdmi_irq_max_us,
-                           (unsigned long)hdmi_underruns, (unsigned long)hdmi_resyncs,
-                           (unsigned long)hdmi_audio_underruns, (unsigned long)hdmi_audio_drops);
-                hdmi_irq_max_us = 0;
-                continue;
-            }
-            printf("\nrebooting%s\n", c == 0 ? " to BOOTSEL" : "");
-            sleep_ms(20);
-            platform_reboot(c == 0);
-        }
-    }
+/* the console: frank-sdk's protocol ("~BOOT~", "~RST~", "~C name~" with its
+ * built-in commands), the rest of "~C ...~" console_cmd's */
+static void console_line(const char *line) {
+    static char l[256];
+    strncpy(l, line, sizeof l - 1);
+    l[sizeof l - 1] = 0;
+    console_cmd(l);
 }
 
-bool timer_callback(repeating_timer_t *rt);
-void vga_hw_process_deferred(void);
+static void console_poll(void) {
+    frank_console_poll(NULL, console_line);
+}
+
 #define MIXER_TICK_US (1000000 / SOUND_FREQUENCY) /* 22: 45.45 kHz */
 static bool __not_in_flash_func(timer_callback0)(repeating_timer_t *rt) {
     /* The timer ticks in whole microseconds; skip a tick now and then so
@@ -2014,208 +1287,66 @@ static bool __not_in_flash_func(timer_callback0)(repeating_timer_t *rt) {
     phase += MIXER_TICK_US * SOUND_FREQUENCY;
     if (phase >= 1000000) {
         phase -= 1000000;
-        timer_callback(rt);
+        audio_mix_frame(rt->user_data);
     }
-    vga_hw_process_deferred();
     return true;
 }
-// to call DMA wait not from ISR for timer
-bool repeat_me_often(void);
+
+/* Core 1: the video (its line interrupt here), then the sound mixer's timer
+ * and the OPL2 synth */
 static void __not_in_flash_func(core1_entry)(void) {
-
-    DBG_PRINT("[Core 1] Initializing video...\n");
-    DBG_PRINT("  Base pin: GPIO%d\n", VGA_BASE_PIN);
-    vga_hw_init();
-    sleep_ms(100);
+    video_out_init();
+    video_out_start();
     vga_initialized = true;
-
-    DBG_PRINT("Initializing runtime audio output...\n");
-    audio_set_enabled(false);
-    audio_init();
-    audio_set_volume(config_get_volume());
-    audio_set_enabled(true);
-    config_clear_changes();
-    extern bool SELECT_VGA;
-    while(!initialized) {
+    while (!initialized) {
+        video_out_process_deferred();   /* (the boot's screens: the OSD) */
         sleep_ms(1);
-        if (!SELECT_VGA) hdmi_watchdog(); /* core 0's boot can stall it */
         __dmb();
     }
     static repeating_timer_t m_timer = { 0 };
-    /* frank-dos: a pool of core 1's own. add_repeating_timer_us() takes the
-     * default pool, made on core 0 at boot, and the mixer ran in core 0's
-     * interrupts: 5-8% of the CPU's time, sampled */
+    /* a pool of core 1's own: add_repeating_timer_us() takes the default
+     * pool, made on core 0 at boot, and the mixer ran in core 0's
+     * interrupts (5-8% of the CPU's time, sampled) */
     alarm_pool_t *pool = alarm_pool_create_with_unused_hardware_alarm(4);
     if (pool)
         alarm_pool_add_repeating_timer_us(pool, -MIXER_TICK_US, timer_callback0, pc, &m_timer);
     else
         add_repeating_timer_us(-MIXER_TICK_US, timer_callback0, pc, &m_timer);
-    while(1) {
-        repeat_me_often();
+    while (1) {
+        /* the frame's work (the colour table: a millisecond when a game
+         * fades its palette) here, never in an interrupt: there it held
+         * HDMI's line interrupt off until the output stopped */
+        video_out_process_deferred();
 #if ADLIB_CORE1
         adlib_core1_poll(pc->adlib);    /* between FIFO refills: 16 samples a call */
 #endif
-        if (!SELECT_VGA) hdmi_watchdog();
         sleep_us(1);
     }
     __unreachable();
 }
 
-//=============================================================================
-// Welcome Screen
-//=============================================================================
-
-static void show_welcome_screen(void) {
-    // Welcome screen dimensions
-    int wx = 14, wy = 6, ww = 51, wh = 14;
-
-    osd_clear();
-
-    // Draw the window content once (static, won't flicker)
-    osd_draw_box(wx, wy, ww, wh, OSD_ATTR_BORDER);
-    osd_fill(wx + 1, wy + 1, ww - 2, wh - 2, ' ', OSD_ATTR_NORMAL);
-
-    // Title
-    osd_print_center(wy + 3, "FRANK DOS", OSD_ATTR(OSD_YELLOW, OSD_BLUE));
-
-    // Version
-    char version_str[32];
-    snprintf(version_str, sizeof(version_str), "Version %d.%02d",
-             FRANK_DOS_VERSION_MAJOR, FRANK_DOS_VERSION_MINOR);
-    osd_print_center(wy + 5, version_str, OSD_ATTR_NORMAL);
-
-    // Author
-    osd_print_center(wy + 6, "by Mikhail Matveev & DnCraptor", OSD_ATTR_NORMAL);
-    osd_print_center(wy + 7, "https://github.com/rh1tech/frank-dos", OSD_ATTR_NORMAL);
-
-    // Hardware info
-    char hw_str[50];
-    snprintf(hw_str, sizeof(hw_str), "RP: %d, PSRAM: %d, Flash: %d",
-             config_get_cpu_freq(), config_get_psram_freq(), config_get_flash_freq());
-    osd_print_center(wy + 9, hw_str, OSD_ATTR(OSD_LIGHTCYAN, OSD_BLUE));
-
-    // Platform (green text)
-#ifdef BOARD_M1
-    osd_print_center(wy + 10, "Platform: M1", OSD_ATTR(OSD_LIGHTGREEN, OSD_BLUE));
-#elif defined(BOARD_M2)
-    osd_print_center(wy + 10, "Platform: M2", OSD_ATTR(OSD_LIGHTGREEN, OSD_BLUE));
-#elif defined(BOARD_PC)
-    osd_print_center(wy + 10, "Platform: Olimex PICO-PC", OSD_ATTR(OSD_LIGHTGREEN, OSD_BLUE));
-#elif defined(BOARD_Z2)
-    osd_print_center(wy + 10, "Platform: RP2350-PiZero", OSD_ATTR(OSD_LIGHTGREEN, OSD_BLUE));
-#elif defined(BOARD_C2)
-    osd_print_center(wy + 10, "Platform: FRANK Core 2", OSD_ATTR(OSD_LIGHTGREEN, OSD_BLUE));
-#elif defined(BOARD_NX)
-    osd_print_center(wy + 10, "Platform: FRANK Next", OSD_ATTR(OSD_LIGHTGREEN, OSD_BLUE));
-#else
-    osd_print_center(wy + 10, "Platform: Unknown", OSD_ATTR(OSD_LIGHTGREEN, OSD_BLUE));
-#endif
-
-    osd_show();
-
-    // Animate plasma background for 7 seconds (700 frames at ~10ms each)
-    // Window area is skipped by osd_draw_plasma_background, so it won't flicker
-    for (int frame = 0; frame < 700; frame++) {
-        int is_down = 0, keycode = 0;
-#ifdef BOARD_HAS_PS2
-        ps2kbd_tick();
-        ps2kbd_get_key(&is_down, &keycode);
-#endif
-#ifdef USB_HID_ENABLED
-        if (!is_down) {
-            usbkbd_tick();
-            usbkbd_get_key(&is_down, &keycode);
-        }
-#endif
-        if (is_down) break;
-        osd_draw_plasma_background(frame * 3, wx, wy, ww, wh);
-        sleep_ms(10);
-    }
-
-    osd_hide();
-}
-
-//=============================================================================
-// Main Entry Point
-//=============================================================================
-
 int main(void) {
+    /* clocks, flash timing, PSRAM and the heap came up before main() */
+    frank_init(FW_NAME, FW_VERSION);
+    /* the boot reads the card (a cold card's first files take seconds): the
+     * hardware's longest, fed between the steps and by the main loop */
+    frank_watchdog_start(16000);
+
     /*
      * Core 0's stack grows down from the top of SCRATCH_Y towards the
-     * data placed at its bottom (spread8_lut, the HDMI DMA pointers).
-     * Nothing stops it there by default, and an overflow silently
-     * corrupts those tables (PR #9). Fence the stack off at the end of
-     * that data, so an overflow faults where it happens instead.
+     * data placed at its bottom. Nothing stops it there by default, and an
+     * overflow silently corrupts it (PR #9). Fence the stack off at the end
+     * of that data, so an overflow faults where it happens instead. (PIO
+     * HDMI: the stack is the top 4 KB of main RAM, above the heap's limit.)
      */
+#if FRANK_DOS_SCRATCH
     extern char __scratch_y_end__[];
     uintptr_t stack_limit = ((uintptr_t)__scratch_y_end__ + 7u) & ~7u;
+#else
+    extern char __StackLimit[];
+    uintptr_t stack_limit = (uintptr_t)__StackLimit;
+#endif
     __asm volatile ("msr msplim, %0" : : "r" (stack_limit));
-
-    boot_flash_timing = qmi_hw->m[0].timing;    /* (set_flash_timings) */
-    boot_flash_hz = clock_get_hz(clk_sys);
-
-    // Initialize stdio (USB Serial or UART depending on USB HID mode)
-    stdio_init_all();
-    #ifdef PICO_DEFAULT_LED_PIN
-    gpio_init(PICO_DEFAULT_LED_PIN);
-    gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
-    #endif
-    DBG_PRINT("\n\n");
-    DBG_PRINT("============================================\n");
-    DBG_PRINT("  FRANK DOS - native DOS for RP2350\n");
-    DBG_PRINT("  Version %d.%02d\n", FRANK_DOS_VERSION_MAJOR, FRANK_DOS_VERSION_MINOR);
-    DBG_PRINT("============================================\n\n");
-
-#ifndef USB_HID_ENABLED
-    // Wait for USB Serial connection (with timeout)
-    // Only when USB CDC is enabled (USB HID disabled)
-    DBG_PRINT("Waiting for USB Serial connection...\n");
-    DBG_PRINT("(Press any key or wait %d seconds)\n\n", USB_CONSOLE_DELAY_MS / 1000);
-
-    absolute_time_t deadline = make_timeout_time_ms(USB_CONSOLE_DELAY_MS);
-    while (!stdio_usb_connected() && !time_reached(deadline)) {
-        sleep_ms(100);
-    }
-
-    if (stdio_usb_connected()) {
-        DBG_PRINT("USB Serial connected!\n\n");
-    } else {
-        DBG_PRINT("Timeout - continuing without USB Serial\n\n");
-    }
-#elif USB_CDC_CONSOLE
-    // USB HID on PIO-USB: the native port is the CDC console (and the UART)
-    usb_console_init();
-    absolute_time_t deadline = make_timeout_time_ms(USB_CONSOLE_DELAY_MS);
-    while (!usb_console_connected() && !time_reached(deadline)) {
-        sleep_ms(100);
-    }
-    DBG_PRINT("USB HID on PIO-USB, console on native USB and UART\n\n");
-#else
-    // USB HID mode: using UART for debug output
-    DBG_PRINT("USB HID mode: USB port used for keyboard input\n");
-    DBG_PRINT("Debug output via UART\n\n");
-#endif
-
-    // Print board configuration
-    DBG_PRINT("Board Configuration:\n");
-#ifdef BOARD_M1
-    DBG_PRINT("  Board: M1\n");
-#elif defined(BOARD_M2)
-    DBG_PRINT("  Board: M2\n");
-#elif defined(BOARD_PC)
-    DBG_PRINT("  Board: PC (Olimex PICO-PC)\n");
-#elif defined(BOARD_Z2)
-    DBG_PRINT("  Board: Z2 (Waveshare RP2350-PiZero)\n");
-#elif defined(BOARD_C2)
-    DBG_PRINT("  Board: C2 (FRANK Core 2 master)\n");
-#elif defined(BOARD_NX)
-    DBG_PRINT("  Board: NX (FRANK Next master)\n");
-#else
-    DBG_PRINT("  Board: Unknown\n");
-#endif
-    DBG_PRINT("  CPU Speed: %d MHz\n", CPU_CLOCK_MHZ);
-    DBG_PRINT("  PSRAM Speed: %d MHz\n", PSRAM_MAX_FREQ_MHZ);
-    DBG_PRINT("\n");
 
     // Initialize hardware
     if (!init_hardware()) {
@@ -2242,34 +1373,40 @@ int main(void) {
     prof_init();
     ps_init(clock_get_hz(clk_sys), 10000u);   /* 10 kHz PC sampling */
     prof_mem_bench();
-#if defined(SUBSYS_PROFILE) && defined(BOARD_C2) && !REMOTE_MEM
-    /* Skipped when REMOTE_MEM is on: init_emulator() has already brought
-     * the link up, and a second linkf_init() would re-claim the PIO. */
-    prof_link_bench();
-#endif
 
     initialized = true;
 
-    // HDMI DMA starts at normal priority to avoid starving SD/PSRAM during
-    // BIOS loading.  Now that all ROMs are in PSRAM, raise DMA priority for
-    // glitch-free video output.
-    {
-        extern bool SELECT_VGA;
-        if (!SELECT_VGA) {
-            extern void hdmi_set_dma_high_priority(void);
-            hdmi_set_dma_high_priority();
-            DBG_PRINT("HDMI DMA priority raised\n");
-        }
-    }
 
     // Show welcome screen
-    DBG_PRINT("\nAbout to show welcome screen...\n");
-    if(*(uint32_t*)(0x20000000 + (512ul << 10) - 32) != 0x1927fa52) // magic to fast reboot
-        show_welcome_screen();
-    DBG_PRINT("Welcome screen done.\n");
+    // The welcome (frank-dev's): the self test, then the configuration
+    welcome_begin(config_get_welcome());
+    {
+        DWORD fre;
+        FATFS *f;
+        if (f_getfree("", &fre, &f) == FR_OK)
+            welcome_line("Checking SD card (%s) .. %s, %lu MB", frank_sd_driver(),
+                         f->fs_type == FS_EXFAT ? "exFAT" : f->fs_type == FS_FAT32 ? "FAT32" : "FAT",
+                         (unsigned long)((unsigned long long)(f->n_fatent - 2) * f->csize * 512 >> 20));
+        else
+            welcome_line("Checking SD card (%s) .. not found", frank_sd_driver());
+    }
+    welcome_line("Sound .. %s", audio_output_name());
+    welcome_line("Keyboard .. %s", frank_input_keyboard() == FRANK_KBD_USB ? "USB" :
+                                   frank_input_keyboard() == FRANK_KBD_PS2 ? "PS/2" : "none yet");
+    for (int i = 0; i < 4; i++) {
+        const char *path;
+        uint32_t kb;
+        if (int13_image_info(i, &path, &kb))
+            welcome_line("Disk %c: .. %s, %lu %s", 'A' + i, path, (unsigned long)(kb >= 10240 ? kb / 1024 : kb),
+                         kb >= 10240 ? "MB" : "KB");
+    }
+    if (config_get_redirector())
+        welcome_line("SD card as a network drive .. H:");
+    welcome_end();
     hle_beep(pc, 880, 150);     /* the sound path, heard before any guest runs */
 
     DBG_PRINT("\nStarting emulation...\n");
+    frank_boot_ok();
 
 #if THROTTLING
     // Frame rate throttling for audio sync
@@ -2284,6 +1421,8 @@ int main(void) {
 
     // Main emulation loop (Core 0)
     while (true) {
+        frank_watchdog_feed();
+        frank_crumb_tick();
         // Skip CPU execution when paused (disk UI or settings UI active)
         if (pc->paused) {
             // Still poll keyboard to handle UI input
@@ -2291,11 +1430,8 @@ int main(void) {
             console_poll();
 
             // Animate plasma background for active UI
-            if (diskui_is_open()) {
+            if (diskui_is_open())
                 diskui_animate();
-            } else if (settingsui_is_open()) {
-                settingsui_animate();
-            }
 
             sleep_ms(16);  // ~60Hz polling/animation rate
             continue;
@@ -2330,17 +1466,13 @@ int main(void) {
         // Check for reset request
         if (pc->reset_request) {
             pc->reset_request = 0;
-            *(uint32_t*)(0x20000000 + (512ul << 10) - 32) = 0x1927fa52; // magic to fast reboot
             hle_boot(pc);
         }
 
-        // Check for settings UI restart request (requires full RP reset)
-        if (settingsui_restart_requested()) {
-            settingsui_clear_restart();
-            DBG_PRINT("Settings changed - triggering RP reset...\n");
-            // Full hardware reset via watchdog
-            *(uint32_t*)(0x20000000 + (512ul << 10) - 32) = 0x1927fa52; // magic to fast reboot
-            platform_reboot(false);
+        // Setup's Restart
+        bool to_bootsel;
+        if (setup_restart_requested(&to_bootsel)) {
+            platform_reboot(to_bootsel);
         }
 
         // Check for shutdown
@@ -2367,7 +1499,6 @@ int main(void) {
     }
 
     DBG_PRINT("\nEmulation stopped.\n");
-    *(uint32_t*)(0x20000000 + (512ul << 10) - 32) = 0x1927fa52; // magic to fast reboot
     platform_reboot(false);
     __unreachable();
     return 0;

@@ -170,7 +170,7 @@ static void aux_irq(bool on)
 
 static bool mouse_fn_set(void)
 {
-	return g_rd16(ROM_BASE + ROM_MOUSE_FN) || g_rd16(ROM_BASE + ROM_MOUSE_FN + 2);
+	return g_rd16(GUEST_ROM_BASE + ROM_MOUSE_FN) || g_rd16(GUEST_ROM_BASE + ROM_MOUSE_FN + 2);
 }
 
 static enum hle_result mouse_ok(CPUI386 *cpu)
@@ -244,8 +244,8 @@ static enum hle_result int15_mouse(CPUI386 *cpu)
 		}
 		return mouse_ok(cpu);
 	case 0x07:                          /* ES:BX the handler (0:0: none) */
-		g_wr16(ROM_BASE + ROM_MOUSE_FN, BX);
-		g_wr16(ROM_BASE + ROM_MOUSE_FN + 2, ES);
+		g_wr16(GUEST_ROM_BASE + ROM_MOUSE_FN, BX);
+		g_wr16(GUEST_ROM_BASE + ROM_MOUSE_FN + 2, ES);
 		return mouse_ok(cpu);
 	default:
 		return mouse_err(cpu, 1);

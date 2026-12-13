@@ -15,6 +15,7 @@
  */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "ff.h"
 #include "pico/time.h"
@@ -33,14 +34,42 @@ typedef struct {
 	uint16_t cyl, heads, spt;
 } disk_t;
 
+bool hle_boot_sd;               /* boot=sd: the kernel from "drive 80h", the SD card as C: */
 static disk_t fd[2], hd[2];
 static char *img_path[4];       /* fda, fdb, hda, hdb (with their directory) */
+static char *img_name[4];       /* the same as config.ini names them (in the directory) */
+static const char *img_dir = "";
+static bool fd_changed[2];      /* a floppy swapped: AH=16h says so once */
+static int fd_drives = 1;       /* the drives (A: always, B: with an image for it at boot) */
+
+/* the welcome's lines (ui/welcome.c): drive 0..3 = A:, B:, C:, D:; its image
+ * file and size in KB, false: none */
+bool int13_image_info(int i, const char **path, uint32_t *kb)
+{
+	const disk_t *d = i < 2 ? &fd[i] : i < 4 ? &hd[i - 2] : NULL;
+	if (!d || (i >= 2 && hle_boot_sd))
+		return false;
+	if (d->open) {
+		*path = img_path[i] ? img_path[i] : "";
+		*kb = d->sectors / 2;
+		return true;
+	}
+	/* (before POST opens them: the welcome's) */
+	FILINFO fi;
+	if (!img_path[i] || f_stat(img_path[i], &fi) != FR_OK)
+		return false;
+	*path = img_path[i];
+	*kb = (uint32_t)(fi.fsize / 1024);
+	return true;
+}
 static uint8_t last_status[2];  /* floppy, fixed */
 
 static char *join(const char *dir, const char *name)
 {
 	if (!name || !name[0])
 		return NULL;
+	if (strchr(name, '/'))      /* (a path from the card's root, as config.ini is saved) */
+		return strdup(name);
 	size_t n = strlen(dir) + strlen(name) + 2;
 	char *p = malloc(n);
 	if (p)
@@ -51,10 +80,22 @@ static char *join(const char *dir, const char *name)
 void int13_set_images(const char *dir, const char *fda, const char *fdb,
 		      const char *hda, const char *hdb)
 {
-	img_path[0] = join(dir, fda);
-	img_path[1] = join(dir, fdb);
-	img_path[2] = join(dir, hda);
-	img_path[3] = join(dir, hdb);
+	const char *names[4] = { fda, fdb, hda, hdb };
+	img_dir = dir;
+	for (int i = 0; i < 4; i++) {
+		img_path[i] = join(dir, names[i]);
+		img_name[i] = names[i] && names[i][0] ? strdup(names[i]) : NULL;
+	}
+}
+
+const char *int13_image_dir(void)
+{
+	return img_dir;
+}
+
+const char *int13_image_name(int i)
+{
+	return i >= 0 && i < 4 ? img_name[i] : NULL;
 }
 
 static uint32_t last_write_ms;
@@ -157,6 +198,38 @@ static bool open_image(disk_t *d, const char *path, bool floppy)
 	return true;
 }
 
+/* the Disk Manager's and the console's: a floppy changes at once (the
+ * change line tells DOS), a fixed disk at the next start (config.ini) */
+bool int13_change_image(int i, const char *name)
+{
+	if (i < 0 || i > 3)
+		return false;
+	if (name && !name[0])
+		name = NULL;
+	char *path = join(img_dir, name);
+	if (name && !path)
+		return false;
+	if (i < 2) {
+		disk_t *d = &fd[i];
+		if (d->open) {
+			if (d->dirty)
+				f_sync(&d->f);
+			f_close(&d->f);
+			d->open = false;
+		}
+		if (path && !open_image(d, path, true)) {
+			free(path);
+			return false;
+		}
+		fd_changed[i] = true;
+	}
+	free(img_path[i]);
+	free(img_name[i]);
+	img_path[i] = path;
+	img_name[i] = name ? strdup(name) : NULL;
+	return true;
+}
+
 void int13_post(PC *pc)
 {
 	(void)pc;
@@ -166,11 +239,18 @@ void int13_post(PC *pc)
 		if (hd[i].open)
 			f_close(&hd[i].f);
 	}
-	int nfd = open_image(&fd[0], img_path[0], true) + open_image(&fd[1], img_path[1], true);
-	int nhd = open_image(&hd[0], img_path[2], false) + open_image(&hd[1], img_path[3], false);
+	open_image(&fd[0], img_path[0], true);
+	open_image(&fd[1], img_path[1], true);
+	/* A: always there, empty or not, as on a PC: the Disk Manager puts a
+	 * floppy in later (DOS has made its drive at boot) */
+	fd_drives = img_path[1] ? 2 : 1;
+	for (int i = 0; i < 2; i++)
+		if (!fd[i].open)
+			fd[i].type = i < fd_drives ? 4 : 0;     /* (1.44 MB) */
+	/* (boot=sd: the card is C:, the images stay in config.ini only) */
+	int nhd = hle_boot_sd ? 0 : open_image(&hd[0], img_path[2], false) + open_image(&hd[1], img_path[3], false);
 	uint16_t eq = g_rd16(BDA(0x10)) & ~0x00C1;
-	if (nfd)
-		eq |= 0x0001 | ((nfd - 1) << 6);
+	eq |= 0x0001 | ((fd_drives - 1) << 6);
 	g_wr16(BDA(0x10), eq);
 	g_wr8(BDA(0x75), nhd);
 	/* CMOS 10h: the diskette types (DOS's own drivers read it) */
@@ -292,6 +372,18 @@ enum hle_result hle_int13(CPUI386 *cpu)
 		AL = 0;
 		return finish(cpu, dl, d->ro ? 0x03 : 0x01);
 	case 0x08: {                            /* parameters */
+		if (!d && dl < fd_drives) {         /* a drive with no floppy in it: the drive's */
+			CH = 79;
+			CL = 18;
+			DH = 1;
+			BL = 4;
+			BH = 0;
+			DL = (uint8_t)fd_drives;
+			seg_set(cpu, HS_ES, ROM_SEG);
+			DI = ROM_DPT;
+			AX = 0;
+			return finish(cpu, dl, 0);
+		}
 		if (!d) {
 			if (dl < 0x80) {                /* a drive the machine lacks */
 				AX = 0;
@@ -309,7 +401,7 @@ enum hle_result hle_int13(CPUI386 *cpu)
 		if (d->floppy) {
 			BL = d->type;
 			BH = 0;
-			DL = (uint8_t)((fd[0].open) + (fd[1].open));
+			DL = (uint8_t)fd_drives;
 			seg_set(cpu, HS_ES, ROM_SEG);
 			DI = ROM_DPT;
 		} else
@@ -320,6 +412,11 @@ enum hle_result hle_int13(CPUI386 *cpu)
 	case 0x09: case 0x0C: case 0x10: case 0x11: case 0x14:
 		return finish(cpu, dl, d ? 0 : 0x01);
 	case 0x15:                              /* type */
+		if (!d && dl < fd_drives) {         /* (empty) */
+			AH = 0x02;
+			hle_cf(cpu, false);
+			return HLE_DONE;
+		}
 		if (!d) {
 			AH = 0;
 			hle_cf(cpu, dl >= 0x80);
@@ -334,7 +431,11 @@ enum hle_result hle_int13(CPUI386 *cpu)
 		}
 		hle_cf(cpu, false);
 		return HLE_DONE;
-	case 0x16:                              /* change line: never changed */
+	case 0x16:                              /* change line: once after a swap */
+		if (dl < 2 && fd_changed[dl]) {
+			fd_changed[dl] = false;
+			return finish(cpu, dl, 0x06);
+		}
 		return finish(cpu, dl, d ? 0 : 0x80);
 	case 0x41:                              /* extensions */
 		if (BX != 0x55AA || !d || d->floppy)
@@ -383,7 +484,6 @@ enum hle_result hle_int13(CPUI386 *cpu)
 }
 
 bool hle_native_dos = true;     /* INT 19h starts the FreeDOS kernel (else: the boot sector) */
-bool hle_boot_sd;               /* boot=sd: the kernel from "drive 80h", the SD card as C: */
 
 /* INT 19h: the boot sector to 0000:7C00, DL its drive; AX 0 if one was found.
  * With the native DOS, the kernel starts instead, on the same drive. */

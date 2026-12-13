@@ -225,7 +225,11 @@ uint32_t xj_stat_blocks, xj_stat_flushes, xj_stat_interp, xj_stat_inval, xj_stat
 /* (page + 1, 0: free; the 64-byte pieces with code, by bit; the blocks that
  * begin in the page, chained by xj_pnext) */
 struct xj_cpage { uint32_t page; uint32_t lo, hi; uint16_t head, pad; };
-static struct xj_cpage XJ_DATA(cpages) xj_cpages[XJ_CPAGES];
+static struct xj_cpage XJ_DATA(cpages) xj_cpages_mem[XJ_CPAGES];
+/* (reached through a pointer outside the overlay: the store trap's
+ * jit_page_marked is in every variant, and the linker refuses a direct
+ * reference from another variant into this one; xj_ncpages is 0 there) */
+static struct xj_cpage *xj_cpages;     /* (= xj_cpages_mem, set where it is cleared) */
 static unsigned xj_ncpages;
 
 /* the stubs, made by xj_init */
@@ -352,7 +356,8 @@ static void __attribute__((noinline)) xj_flush(void)
 #if FCORE_ENABLE
 	memset(fc_hott, 0, sizeof fc_hott);     /* (their code went with the cache) */
 #endif
-	memset(xj_cpages, 0, sizeof xj_cpages);
+	xj_cpages = xj_cpages_mem;
+	memset(xj_cpages_mem, 0, sizeof xj_cpages_mem);
 	xj_ncpages = 0;
 	xj_nblks = 1;
 	xj_mfree = 0;
@@ -1024,7 +1029,8 @@ static void __attribute__((noinline)) xj_flush_keep(void)
 #if FCORE_ENABLE
 	memset(fc_hott, 0, sizeof fc_hott);
 #endif
-	memset(xj_cpages, 0, sizeof xj_cpages);
+	xj_cpages = xj_cpages_mem;
+	memset(xj_cpages_mem, 0, sizeof xj_cpages_mem);
 	xj_ncpages = 0;
 	for (unsigned i = 1; i < xj_keep_n; i++) {
 		struct xj_blk *bk = &xj_blks[i];

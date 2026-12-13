@@ -8,7 +8,11 @@
 
 #if PICO_ON_DEVICE
 #include "hardware/interp.h"
+#if FRANK_DOS_SCRATCH
 #define SLOT_RENDER_DATA __scratch_x("slot_render_cpp")
+#else
+#define SLOT_RENDER_DATA        /* (PIO HDMI has the scratch banks) */
+#endif
 #else
 #define SLOT_RENDER_DATA
 #endif

@@ -113,6 +113,9 @@ def checkit():
     while time.time() - t < 180:
         time.sleep(5)
         sc = screen(s)
+        if 'Press Any Key' in sc:       # (the graph's "Maximum Performance Level Reached")
+            cmd(s, '~C type  ~', 2)
+            continue
         d = re.search(r'(\d+) Dhrystones', sc)
         w = re.search(r'([\d.]+K) Whetstones', sc)
         if d and w:

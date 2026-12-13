@@ -102,69 +102,6 @@ void prof_mem_bench(void) {
     g_bench[3] = mhz;
 }
 
-#ifdef BOARD_C2
-#include "link_fast.h"
-#include "board_config.h"   /* M_LINK_*, LINK_PIO_MASTER, LINK_PIO_GPIO_BASE */
-#include "hardware/pio.h"
-
-/*
- * Bring the link up and measure a round trip against the slave.
- *
- * This is the number the remote-memory tier stands or falls on: the
- * master's own PSRAM is 184 cycles per random access, so a round trip
- * meaningfully below that makes the slave's idle SRAM a faster tier than
- * local guest RAM. Results also land in g_bench[] for reading over SWD.
- */
-void prof_link_bench(void) {
-    /* Bus B reaches GPIO39, so this PIO instance needs the upper GPIO
-     * window. Per-instance, which is why the link owns PIO0 alone. */
-    const int gb_rc = pio_set_gpio_base(LINK_PIO_MASTER, LINK_PIO_GPIO_BASE);
-    g_bench[6] = (uint32_t)gb_rc;
-    g_bench[7] = LINK_PIO_MASTER->gpiobase;
-
-    /* Master: TX on bus A (master -> slave), RX on bus B. */
-    if (!linkf_init(LINK_PIO_MASTER, M_LINK_A_DATA_BASE, M_LINK_B_DATA_BASE, 1.0f)) {
-        printf("\n--- link: PIO init REJECTED (instance/window clash) ---\n");
-        g_bench[4] = 0xFFFFFFFEu;
-        return;
-    }
-
-    if (!linkf_sync(M_LINK_A_VALID, M_LINK_B_VALID, 3000000u)) {
-        printf("\n--- link: slave never raised VALID ---\n");
-        g_bench[4] = 0xFFFFFFFDu;
-        return;
-    }
-
-    if (!linkf_ping(2000000u)) {
-        printf("\n--- link: NO RESPONSE from slave ---\n");
-        g_bench[4] = 0xFFFFFFFFu;
-        /* Snapshot the PIO so the failure can be told apart from a dead
-         * slave: a stalled transmitter means our own side never got the
-         * bytes out, an empty receiver means they never came back. */
-        return;
-    }
-
-    const uint32_t rtt = linkf_measure_rtt(1024u);
-    const uint32_t mhz = clock_get_hz(clk_sys) / 1000000u;
-
-    printf("\n--- link round trip: %lu cycles (~%lu ns) at %lu MHz ---\n",
-           (unsigned long)rtt,
-           (unsigned long)(rtt * 1000u / (mhz ? mhz : 1)),
-           (unsigned long)mhz);
-
-    /* Read a few served words back. The slave fills its block with
-     * i ^ 0x5A5A0000, so a dropped byte or a swapped lane is obvious
-     * rather than merely plausible. */
-    uint32_t bad = 0, v = 0;
-    for (uint32_t i = 0; i < 4096u; i++) {
-        if (!linkf_read32(i, &v, 1000000u) || v != (i ^ 0x5A5A0000u)) bad++;
-    }
-    printf("  data check: %lu/4096 words wrong\n", (unsigned long)bad);
-
-    g_bench[4] = rtt;
-    g_bench[5] = bad;
-}
-#endif /* BOARD_C2 */
 
 void prof_report(void) {
     const uint64_t total = g_prof.total;

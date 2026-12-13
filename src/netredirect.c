@@ -298,7 +298,7 @@ static bool dos_template_match(const FILINFO *fi) {
 }
 
 /* f_findnext until an entry DOS's template takes (or the end) */
-static FRESULT find_next_match(DIR *dp, FILINFO *fi, FRESULT r) {
+static FRESULT find_next_match(FFDIR *dp, FILINFO *fi, FRESULT r) {
     while (r == FR_OK && fi->fname[0] && !dos_template_match(fi))
         r = f_findnext(dp, fi);
     return r;
@@ -396,7 +396,7 @@ static bool redirector_handler_impl() {
     char guest_path[256];
     static char new_path[256];
 
-    static DIR find_handle;
+    static FFDIR find_handle;
     static FILINFO find_fileinfo;
     /* true only while a Find First/Next sequence we started is in progress */
     static bool find_is_ours = false;

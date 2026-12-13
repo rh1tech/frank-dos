@@ -13,7 +13,7 @@
 #define HLE_ROM_LAYOUT_H
 
 #define ROM_SEG          0xF000
-#define ROM_BASE         0xF0000u
+#define GUEST_ROM_BASE         0xF0000u
 
 #define ROM_VECTORS      0x0000  /* dw[256]: each vector's offset in F000h (0: leave it) */
 #define ROM_MOUSE_FN     0x0F00  /* dd: the INT 15h C207h handler (off, seg), written natively */

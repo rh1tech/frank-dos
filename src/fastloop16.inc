@@ -215,13 +215,7 @@ const u8 *fx16_ea(CPUI386 *cpu, const u8 *p, uword *ea, int *dseg)
 #if FX16_ENABLE
 /* The loop. FX16_XLAT: the copy in the jit variant (xlat_host.inc), which
  * runs translated code where a taken branch lands on an entry of it */
-#if FX16_XLAT
-#define FX16_NAME fast_exec16_x
-#define FX16_ATTR __attribute__((section(".ovl_jit.fast_exec16"), noinline))
-#define FX16_TAB_ATTR __attribute__((section(".ovl_jit.fx16_tab")))
-#define F16_XCUT(lin) do { if (!xh_no_cut && xlat_map_test(lin)) goto xcut; } while (0)
-/* (with the overlay: its third variant, boards/memmap_nx_overlay.ld) */
-#elif EXEC1_OVERLAY
+#if   EXEC1_OVERLAY
 #define FX16_NAME fast_exec16
 #define FX16_ATTR __attribute__((section(".ovl_fx16.fast_exec16"), noinline))
 #define FX16_TAB_ATTR __attribute__((section(".ovl_fx16.fx16_tab")))
@@ -1182,24 +1176,6 @@ op16_std:
 	cpu->flags |= DF;
 	F16_NEXT;
 
-#if FX16_XLAT
-xcut:
-	/* a taken branch to translated code: it runs from there (xlat_host.inc) */
-	cpu->next_ip = pc - fb;
-	cpu->ip = cpu->next_ip;
-	cpu->cycle += steps0 - stepcount;
-	{
-		bool xstop;
-		int n = jit_enter(cpu, stepcount, true, &xstop);
-		if (n > 0) {
-			cpu->cycle += n;
-			stepcount -= n;
-			if (stepcount <= 0 || cpu->halt || cpu->stop || (cpu->intr && (cpu->flags & IF)))
-				return true;
-		}
-	}
-	goto again;
-#endif
 fallback:
 	/* the instruction from its start, by cpu_exec1 (which counts it) */
 fallback_here:

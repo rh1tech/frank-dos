@@ -53,11 +53,7 @@
 /* the helpers fastloop16.inc's loop calls: with CPU_XLAT the jit variant
  * has a copy of that loop too (xlat_host.inc), so they are outside the
  * overlay */
-#if FX_OVL && (CPU_XLAT || FB16_ENABLE)
-#define IRAM_ATTR_FX_SHARED __attribute__((section(".time_critical.fx_shared"), noinline))
-#else
 #define IRAM_ATTR_FX_SHARED IRAM_ATTR_FX
-#endif
 
 typedef u32 __attribute__((aligned(1), may_alias)) u32u;
 typedef u16 __attribute__((aligned(1), may_alias)) u16u;

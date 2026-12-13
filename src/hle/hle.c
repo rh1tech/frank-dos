@@ -116,7 +116,7 @@ static bool hle_trap(CPUI386 *cpu)
 /* ---- POST ---------------------------------------------------------------- */
 static void rom_fonts(void)
 {
-	uint8_t *rom = hle_ram + ROM_BASE;
+	uint8_t *rom = hle_ram + GUEST_ROM_BASE;
 	for (int i = 0; i < 256 * 16; i++) {    /* font_8x16 has its left pixel in bit 0 */
 		uint8_t b = font_8x16[i], r = 0;
 		for (int k = 0; k < 8; k++)
@@ -138,7 +138,7 @@ static enum hle_result hle_post(CPUI386 *cpu)
 {
 	memset(hle_ram, 0, 0x500);              /* IVT, BDA */
 	jit_note_write(0, 0x500);
-	const uint8_t *rom = hle_ram + ROM_BASE;
+	const uint8_t *rom = hle_ram + GUEST_ROM_BASE;
 	for (int n = 0; n < 256; n++) {
 		uint16_t off = rom[ROM_VECTORS + 2 * n] | rom[ROM_VECTORS + 2 * n + 1] << 8;
 		if (off)
@@ -226,8 +226,8 @@ void hle_bios_install(PC *pc)
 	hle_pc = pc;
 	hle_ram = (uint8_t *)pc->phys_mem;
 	hle_ram_size = (uint32_t)pc->phys_mem_size;
-	memcpy(hle_ram + ROM_BASE, hle_rom_image, 65536);
+	memcpy(hle_ram + GUEST_ROM_BASE, hle_rom_image, 65536);
 	rom_fonts();
-	jit_note_write(ROM_BASE, 65536);
+	jit_note_write(GUEST_ROM_BASE, 65536);
 	pc->cpu->hle_trap = hle_trap;
 }

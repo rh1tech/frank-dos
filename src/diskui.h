@@ -18,18 +18,15 @@
 typedef enum {
     DRIVE_FDD0 = 0,    // Floppy A:
     DRIVE_FDD1 = 1,    // Floppy B:
-    // Hard Disks or CD-ROM
-    DRIVE_ATA0_0 = 2,  
-    DRIVE_ATA0_1 = 3,
-    DRIVE_ATA1_0 = 4,
-    DRIVE_ATA1_1 = 5,
-    DRIVE_TOTAL = 6
+    DRIVE_HDD0 = 2,    // Hard disk C: (INT 13h 80h)
+    DRIVE_HDD1 = 3,    // Hard disk D: (INT 13h 81h)
+    DRIVE_TOTAL = 4
 } DiskUIDrive;
 
 // Drive info for UI display
 typedef struct {
     const char *label;       // "A:", "B:", etc.
-    const char *type_name;   // "Floppy", "Hard Disk", "CD-ROM"
+    const char *type_name;   // "Floppy", "Hard disk"
 } DriveInfo;
 
 // Initialize disk UI system
@@ -63,6 +60,7 @@ void diskui_animate(void);
 #define KEY_RIGHT   106
 #define KEY_ENTER   28
 #define KEY_ESC     1
+#define KEY_F11     87
 #define KEY_F12     88
 #define KEY_LEFTMETA 125  // Left Windows/GUI key
 #define KEY_A       30

@@ -24,11 +24,8 @@ add_custom_command(
     DEPENDS ${TOP}/tools/mkrom.py ${TOP}/src/hle/rom.asm ${TOP}/src/hle/rom_layout.h
     COMMENT "Assembling the BIOS ROM")
 
-# the 8x16 font, without the board's section placement (not valid in Mach-O)
-set(HOST_FONT_C ${CMAKE_BINARY_DIR}/gen/font8x16.c)
-file(READ ${TOP}/drivers/vga/font8x16.c _font)
-string(REPLACE "__attribute__((section(\".data\")))" "" _font "${_font}")
-file(WRITE ${HOST_FONT_C} "${_font}")
+# the 8x16 font (the OSD's)
+set(HOST_FONT_C ${TOP}/src/ui/font8x16.c)
 
 set(COMMON_DEFS
     FRANK_HOST=1
@@ -39,6 +36,8 @@ set(COMMON_DEFS
     EMU_MEM_SIZE_MB=8 EMU_VGA_MEM_SIZE_KB=256
     NO_NETWORK=1 I386_ENABLE_INLINE=1 SOUND_FREQUENCY=44100
     JIT16=0
+    # FatFs (frank-sdk's headers, ff_host.c for the functions) as the firmware has it
+    FF_CODE_PAGE=866 FF_LFN_UNICODE=0 FF_FS_TINY=0 FF_FS_LOCK=0 FF_USE_EXPAND=1 FF_USE_MKFS=0
     USE_EMU8950_OPL EMU8950_SLOT_RENDER=1 EMU8950_NO_RATECONV=1 EMU8950_NO_WAVE_TABLE_MAP=1
     EMU8950_NO_TLL=1 EMU8950_NO_FLOAT=1 EMU8950_NO_TIMER=1 EMU8950_NO_TEST_FLAG=1
     EMU8950_SIMPLER_NOISE=1 EMU8950_SHORT_NOISE_UPDATE_CHECK=1 EMU8950_LINEAR_SKIP=1
@@ -48,8 +47,8 @@ set(COMMON_INCS
     ${CMAKE_CURRENT_LIST_DIR}/include
     ${TOP}
     ${TOP}/src
-    ${TOP}/drivers/fatfs
-    ${TOP}/drivers/vga)
+    ${TOP}/src/ui
+    ${TOP}/frank-sdk/drivers/storage/fatfs)
 
 set(COMMON_WARN -include ${CMAKE_CURRENT_LIST_DIR}/include/host_compat.h -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -Wno-unused-parameter -Wno-sign-compare -Wno-pointer-to-int-cast
     -Wno-int-to-pointer-cast -Wno-unused-function -Wno-unused-variable)
@@ -91,7 +90,7 @@ add_executable(frankdos-host
     ${CMAKE_CURRENT_LIST_DIR}/aeabi_host.c
     ${HLE_ROM_C}
     ${HOST_FONT_C}
-    ${TOP}/drivers/fatfs/ffunicode.c
+    ${TOP}/frank-sdk/drivers/storage/fatfs/ffunicode.c
     ${CMAKE_CURRENT_LIST_DIR}/main.c
     ${CMAKE_CURRENT_LIST_DIR}/platform.c
     ${CMAKE_CURRENT_LIST_DIR}/ff_host.c

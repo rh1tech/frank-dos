@@ -1,13 +1,13 @@
 # FRANK DOS
 
-Native DOS for the RP2350: the FreeDOS kernel, the BIOS and the DOS services run as ARM code. x86 programs run on frank-386's i386 core, with frank-386's real-mode JIT. Native ARM programs (EZ format) run directly on the M33.
+Native DOS for the RP2350: the FreeDOS kernel, the BIOS and the DOS services run as ARM code. x86 programs run on an i386 core with three engines: frank-386's classic interpreter (`jit=0`), the fast loops (`jit=2`) and an x86 to Thumb-2 JIT (`jit=4`, src/fcore and src/xjit). Native ARM programs (EZ format) run directly on the M33.
 
-Boards: FRANK Next (master) and FRANK / Murmulator M2. Video and sound go out over HDMI (sound also over I2S); guest RAM is in PSRAM; files come from the SD card.
+Built on [frank-sdk](https://github.com/rh1tech/frank-sdk) (the `frank-sdk` submodule): its board definitions, HDMI (HSTX or PIO), sound (I2S, PWM or HDMI), PS/2 and USB input, the SD card and the console. Boards: M2, M1, PC, Z0, and the FRANK Next master (NA rev A, NB rev B). Guest RAM is in PSRAM; files come from the SD card.
 
 ## How it fits together
 
 ```
-core 0: x86 core (frank-react's fast loop + Thumb-2 kernel, frank-386's jit16)
+core 0: x86 core (classic interpreter / fast loops / fcore + xjit, one SRAM overlay)
           | 0F FF <id> traps in the ROM (src/hle/rom.asm)
           v
         native BIOS (src/hle): INT 08 09 10 11 12 13 14 15 16 17 18 19 1A, POST
@@ -29,14 +29,24 @@ core 1: HDMI scan-out, audio mixing, OPL synthesis
 ## Building and flashing
 
 ```
-./build.sh -NX --usb-cdc     # FRANK Next, the USB port as the console (bench builds)
-./build.sh -M2               # M2
-./flash.sh                   # ~BOOT~ over the console, then picotool; SWD fallback
+git submodule update --init  # frank-sdk
+./build.sh M2                # build-m2/m2_frank-dos.uf2; boards: M2 M1 PC Z0 NA NB
+./build.sh M2 -pio           # HDMI through PIO instead of HSTX (build-m2-pio)
+./build.sh NA -uart          # the console on the UART, the USB port a host for keyboards
+./build.sh M2 -clean         # a fresh build directory
+./flash.sh                   # the newest build: ~BOOT~ over the console, then picotool; SWD fallback
 ```
 
 `flash.sh` falls back to `tools/swd_bootsel.sh` when the firmware doesn't answer on its console. That script asks the boot ROM, over the debug probe, to reboot into BOOTSEL; nothing is written to flash over SWD.
 
-Optional settings go in `/.config/dos/<board>/frankdos.ini`: frank-386's `[frank-386]` keys, such as `jit=`, `cpu_freq=` and `psram_freq=`, applied on top of `config.ini`, and frank-dos's `boot=sd` (boot from the SD card, which is then C:).
+Z0 and M1 (and `-pio` builds) send HDMI through PIO, which takes both scratch banks: there core 0's stack is the top 4 KB of main RAM, and jit=4's code cache is 6 KB smaller (Z0, whose keyboard is on PIO-USB host, 26 KB smaller) so every board boots with the same heap.
+
+## Settings
+
+- **Setup** (Win+F12, frank-dev's sheet): the CPU engine, type and FPU, the sound output and volume, each sound device, the mouse and gamepad, drive H:, the boot screens, and a restart (to the board or to BOOTSEL). Sound devices change at once; the rest asks to restart. The guest is paused while it is open.
+- **The Disk Manager** (Win+F11, or Setup's "Disk images"): the images for A:, B:, C: and D:. A floppy changes at once (DOS sees the change line); C: and D: change at the restart it then does. A: is always there, empty or not.
+- **The boot screens:** the self test (the FRANK logo, the board, the parts as they come up, the memory counted up), then the system configuration table. A key skips them; `welcome=0` (or Setup) turns them off.
+- **Files:** Setup writes `/.config/dos/<board>/config.ini` (with `images=`, the images' directory, and the disks). Without it, `frankdos/config.ini` or a frank-386 card's `386/config.ini` is read. `/.config/dos/<board>/frankdos.ini` holds what frank-dos adds: `jit=`, `frk=`, `boot=sd` (boot from the SD card, which is then C:), `audio_out=`, `welcome=`.
 
 ## The host runner
 
@@ -80,9 +90,13 @@ The console takes these commands (USB CDC, or UART on HID builds):
 | `~C type TEXT~` | types into the guest; `\r` is Enter, `{N}` a raw keycode, `{M+N}` N with M held (`{29+24}` is Ctrl+O) |
 | `~C cat PATH~`, `~C rm PATH~`, `~C put PATH SIZE~` | files on the card (`tools/upload.py` uses `put`) |
 | `~C cds~`, `~C dbg21 N~`, `~C dbg13 N~`, `~C jit~` | the kernel's drives, INT 21h and INT 13h traces, the JIT's counters |
-| `~C beep~` | the speaker, through PIT channel 2 |
+| `~C key N~`, `~C key M+N~` | a key as from the keyboard, hotkeys included (`{125+88}` is Win+F12: Setup) |
+| `~C insert A PATH~`, `~C eject A~` | a floppy image in or out of A: or B:, saved to config.ini |
+| `~C beep~`, `~C audio~` | the speaker, through PIT channel 2; the sound output's counters |
+| `~C video~`, `~C vstat~` | the HDMI counters: frames, late line interrupts, restarts, the longest line interrupt |
+| `~C mem~`, `~C crumb~`, `~C bootinfo~`, `~C clocks~` | frank-sdk's: the heap, where the firmware was, why it restarted, the clocks |
 | `~C mouse DX DY BUTTONS~` | the PS/2 mouse moves (screen direction), buttons bit 0 left, 1 right, 2 middle |
-| `~C jit N~` | the CPU at the next boot: 0 the classic interpreter, 1 the JIT (frankdos.ini) |
+| `~C jit N~` | the CPU at the next boot: 0 the classic interpreter, 2 the fast loops, 4 the x86 JIT (frankdos.ini) |
 | `~C ps~`, `~C ps0~` | the PC sampler's hottest code (`-DPC_SAMPLE=ON` builds), `tools/ps_sym.py` names it |
 
 Tools:
@@ -90,24 +104,24 @@ Tools:
 - `tools/capture.sh`: grabs the HDMI picture ("USB Video"); the HDMI audio is "USB Digital Audio".
 - `tools/bench.py` and `tools/doom286_run.py`: drive DOS and the benchmarks. Results are in `docs/BENCH.md`.
 
-## Status (2026-11-24)
+## Status (2026-12-13)
 
 **Working:**
 - The native BIOS, and a guest MS-DOS booted on it.
 - The native FreeDOS kernel, from the frank-386 card's `hdd1.img`: CONFIG.SYS, AUTOEXEC (`lh vc`), the FCOM shell.
-- Real-mode programs: Volkov Commander, CheckIt, Wolf3D, Doom 286 (4.78 fps on the map 11 timedemo, the same as frank-386), DOOM8088 with its WAD in XMS.
+- Real-mode programs: Volkov Commander, CheckIt, Wolf3D, Doom 286 (map 11 timedemo on the M2 at jit=4 with its sidecar: 23.4 fps over HSTX, 22.6 over PIO HDMI), DOOM8088 with its WAD in XMS.
 - DOS/4GW Doom 1.9 in protected mode.
 - Native (EZ) applications: TEST.EXE, EZ Doom (plays its demo), and TinyCC: the SDK in `\TCC` on the card (DnCraptor's `apps/tcc`, target `tcc_sdk`) passes its CHECK.BAT, compiling, converting and running a C program on the board.
-- Sound over HDMI.
+- Sound over HDMI and I2S.
 - The PS/2 mouse: INT 15h C2h and IRQ 12 in the BIOS, so CTMOUSE (or any PS/2 mouse driver) works. `~C mouse DX DY BUTTONS~` moves it from the console; `tools/dos/mtest.asm` shows what INT 33h reports.
 
 **Not yet:**
-- **M2 on hardware.**
+- **Z0, M1, PC and the Next on frank-sdk:** they build; only the M2 (HSTX and PIO HDMI) has been run.
 - **`H:\DOOM19\DOOM.EXE`** (an ARM build of Doom; `DOOMARM.EXE` plays) stops with "Insufficient PSRAM for DOOM zone!".
 
 **Measured and set aside** (docs/BENCH.md):
 - **A native DPMI host:** DOS/4GW Doom spends 2.3% of its time in real mode.
-- **The real-mode JIT:** 2.4× faster on CheckIt, slower than the interpreter on Doom 286. Hence `jit=0`.
+- **frank-386's real-mode JIT (jit16) and the 16-bit block engine:** removed; the x86 JIT (jit=4) replaces both.
 - **Hot code pages in SRAM:** no change.
 - **frank-react's fast-loop layout:** 59% slower on DOS/4GW Doom.
 

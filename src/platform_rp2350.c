@@ -126,15 +126,6 @@ void *_sbrk(int incr) {
     return prev_heap_end;
 }
 
-/*
- * Take the top `size` bytes of the heap (size a power of 2: the block is
- * aligned to it, as the top of main RAM is), or NULL when the heap has
- * grown into them. For the HDMI driver's TMDS table, whose address window
- * must be aligned to its size: anywhere else that alignment costs up to
- * as much again in padding. Call while one core alone allocates.
- */
-void *video_ram_block;
-
 /* what the SRAM heap still has: its untouched top and its free blocks */
 void heap_report(void) {
     struct mallinfo m = mallinfo();
@@ -142,14 +133,6 @@ void heap_report(void) {
     printf("heap: %u KB untouched above %p, %u KB free in %u KB taken; %u KB to grow at most\n",
            (unsigned)((heap_limit - e) / 1024), e, (unsigned)(m.fordblks / 1024), (unsigned)(m.arena / 1024),
            (unsigned)((heap_limit - e + m.fordblks) / 1024));
-}
-
-void *heap_reserve_top(size_t size) {
-    char *top = (char *)(((uintptr_t)heap_limit - size) & ~(uintptr_t)(size - 1));
-    if (top < (heap_end ? heap_end : &end))
-        return NULL;
-    heap_limit = top;
-    return top;
 }
 
 /*
@@ -172,6 +155,18 @@ void heap_grow_all(void) {
         }
     }
 }
+
+/* frank-sdk with FRANK_OWN_HEAP: newlib's malloc above, its calls into it */
+void frank_heap_init(size_t psram_bytes) { (void)psram_bytes; }   /* (the PSRAM is the guest's) */
+void frank_heap_report(void) { heap_report(); }
+void *frank_sram_malloc(size_t n) { return malloc(n); }
+void *frank_psram_malloc(size_t n) { (void)n; return NULL; }
+size_t frank_sram_free(void) {
+    struct mallinfo m = mallinfo();
+    char *e = heap_end ? heap_end : &end;
+    return (size_t)(heap_limit - e) + m.fordblks;
+}
+size_t frank_psram_free(void) { return 0; }
 
 //=============================================================================
 // Memory Debugging
@@ -352,3 +347,7 @@ uint64_t cpu_port_time_us(void)
 {
 	return time_us_64();
 }
+
+/* the kernel's view of the PSRAM (fdos/task.c, fdos_2fh.c) */
+#include "frank/psram.h"
+size_t psram_usable_size(void) { return frank_psram_size(); }

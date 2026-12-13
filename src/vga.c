@@ -49,7 +49,7 @@
 #include "esp_attr.h"
 #elif defined(RP2350_BUILD)
 #include "pico/stdlib.h"
-#include "vga_hw.h"
+#include "video_out.h"
 #define IRAM_ATTR __time_critical_func()
 #else
 #define IRAM_ATTR
@@ -1375,6 +1375,8 @@ void __not_in_flash_func(vga_ioport_write)(VGAState *s, uint32_t addr, uint32_t 
         s->ar_flip_flop ^= 1;
         break;
     case 0x3c2:
+        s->cga_mode_control = 0;
+        s->cga_color_select_valid = 0;
         s->msr = val & ~0x10;
         break;
     case 0x3c4:
@@ -1440,6 +1442,59 @@ void __not_in_flash_func(vga_ioport_write)(VGAState *s, uint32_t addr, uint32_t 
         default:
             s->cr[s->cr_index] = val;
             break;
+        }
+        break;
+    /* CGA mode control and color select on the VGA (DnCraptor's murm386
+     * b98f069, 5a91852): CGA games set their palette and blink by port,
+     * not through INT 10h */
+    case 0x3d8: {
+        const unsigned burst_changed = (s->cga_mode_control ^ val) & 4u;
+        s->cga_mode_control = val;
+        /* text, video on: bit 5 is blink (some programs toggle only that) */
+        if ((val & 0x0a) == 0x08 && !(s->gr[6] & 1u)) {
+            s->ar[0x10] = (s->ar[0x10] & ~8u) | ((val & 0x20u) >> 2);
+            s->palette_dirty = 1;
+        }
+        /* the burst bit picks the third palette (cyan/red/white): the last
+         * color select again, in 320x200 4-color only */
+        if (burst_changed && s->cga_color_select_valid &&
+            (s->gr[6] & 0x0du) == 0x0du &&
+            (s->gr[5] & 0x60u) == 0x20u && s->cr[1] < 79) {
+            val = s->cga_color_select;
+            goto cga_apply_color_select;
+        }
+        break;
+    }
+    case 0x3d9:
+        s->cga_color_select = val & 0x3fu;
+        s->cga_color_select_valid = 1;
+    cga_apply_color_select:
+        /* B800h graphics only: RGBI into the attribute registers the way
+         * the VGA BIOS sets CGA modes up; text and VGA palettes untouched */
+        if ((s->gr[6] & 0x0d) == 0x0d) {
+            unsigned rgb = val & 0x0fu;
+            unsigned index = (rgb & 7u) | ((rgb & 8u) << 1);
+            if ((s->gr[5] & 0x60) == 0x20 && s->cr[1] < 79) {
+                /* 320x200x4: background, then palette 0/1, intense */
+                unsigned bright = val & 0x10u;
+                unsigned alt = (val >> 5) & 1u;
+                s->ar[0] = index;
+                if (s->cga_mode_control & 4u) {
+                    s->ar[1] = 3u | bright;
+                    s->ar[2] = 4u | bright;
+                    s->ar[3] = 7u | bright;
+                } else {
+                    s->ar[1] = (2u | alt) | bright;
+                    s->ar[2] = (4u | alt) | bright;
+                    s->ar[3] = (6u | alt) | bright;
+                }
+                s->palette_dirty = 1;
+            } else if ((s->gr[5] & 0x60) == 0 && s->cr[1] >= 79) {
+                /* 640x200x2: the foreground */
+                s->ar[0] = 0;
+                s->ar[1] = index;
+                s->palette_dirty = 1;
+            }
         }
         break;
     case 0x3ba:

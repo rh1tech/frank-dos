@@ -75,10 +75,6 @@ void prof_mem_bench(void);
  *   [2] SRAM  random cyc/access   [5] link data-check failures out of 4096 */
 extern volatile uint32_t g_bench[8];
 
-#ifdef BOARD_C2
-/* Bring up the fast link and measure a round trip against the slave. */
-void prof_link_bench(void);
-#endif
 
 #ifndef PROF_REPORT_STEPS
 #define PROF_REPORT_STEPS 2000u

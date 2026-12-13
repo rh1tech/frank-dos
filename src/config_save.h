@@ -83,6 +83,10 @@ int config_get_frk_hot(void);       /* frank-dos: frk=KB, the .FRK sidecars' sto
 int config_get_boot_sd(void);     /* boot=sd: the SD card is C: */
 void config_set_jit(int on);
 void config_set_flash_freq(int mhz);
+int config_get_audio_out(void);
+void config_set_audio_out(int out);
+int config_get_welcome(void);
+void config_set_welcome(int on);
 int config_get_volume(void);
 void config_set_volume(int vol);
 int config_get_voltage(void);

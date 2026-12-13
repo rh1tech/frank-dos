@@ -217,6 +217,42 @@ FC_LD(16, fc_u16u)
 FC_LD(32, fc_u32u)
 #undef FC_LD
 
+/* the host address of all of [lin, lin + len) when it is plain memory, in
+ * one piece: conventional memory, the memory from 1 MB, or one page the
+ * TLB has (a write: one without translated code); else NULL. REP MOVS and
+ * STOS move such a range at once (DnCraptor's murm386 bb94315). */
+static u8 *fc_span(CPUI386 *cpu, const struct fc_win *w, int seg, uword lin, uword len, bool wr)
+{
+	if (!(w->segok >> seg & 1) || !len)
+		return NULL;
+	uword last = lin + len - 1;
+	if (last < lin)
+		return NULL;
+	if (last < 0xa0000u && (wr ? w->conv3w : w->conv3))
+		return cpu->phys_mem + lin;
+	uword ext = wr ? w->ext3w : w->ext3;
+	if (lin >= 0x100000u && ext && last - 0x100000u < ext + 3)
+		return cpu->phys_mem + lin;
+	if ((lin ^ last) >> 12)
+		return NULL;
+	struct tlb_entry *e = &cpu->tlb.tab[(lin >> 12) % tlb_size];
+	if ((wr ? e->wtag : e->rtag) != lin >> 12)
+		return NULL;
+	return (u8 *)(e->hbase + lin);
+}
+
+/* how many n-byte elements from off on, ascending, before the offset
+ * wraps (am: the address size's mask) or the linear address leaves its
+ * page: a chunk REP MOVS/STOS may take at once */
+static inline uword fc_chunk(uword off, uword lin, uword am, int n)
+{
+	uword room = am - off;                  /* bytes after the first */
+	uword page = 0xfffu - (lin & 0xfffu);
+	if (page < room)
+		room = page;
+	return room < (uword)(n - 1) ? 0 : (room - (n - 1)) / n + 1;
+}
+
 /* a read-modify-write operand: its host address when it may be written
  * directly (else NULL, after the check that it may be at all) */
 static FC_INL
@@ -1721,6 +1757,31 @@ rare_ip:
 			    in_iomem(cpu->seg[SEG_ES].base + DI()))
 				goto rare;
 			while (a32 ? R32(1) : R16(1)) {
+				/* ascending: a chunk of plain memory at once, as
+				 * the elements one by one would leave it */
+				uword cnt = a32 ? R32(1) : R16(1);
+				if (dir > 0 && cnt > 1) {
+					uword ls = cpu->seg[sg].base + SI(), ld = cpu->seg[SEG_ES].base + DI();
+					uword k = fc_chunk(SI(), ls, am, n), kd = fc_chunk(DI(), ld, am, n);
+					if (kd < k) k = kd;
+					if (cnt < k) k = cnt;
+					uword len = k * n;
+					u8 *hs = k ? fc_span(cpu, &w, sg, ls, len, false) : NULL;
+					u8 *hd = hs ? fc_span(cpu, &w, SEG_ES, ld, len, true) : NULL;
+					if (hd) {
+						if (hd > hs && hd < hs + len)   /* (overlap ahead: element by element) */
+							for (uword i = 0; i < len; i += n)
+								if (n == 1) hd[i] = hs[i];
+								else if (n == 2) *(fc_u16u *)(hd + i) = *(fc_u16u *)(hs + i);
+								else *(fc_u32u *)(hd + i) = *(fc_u32u *)(hs + i);
+						else
+							memmove(hd, hs, len);
+						SETSI(SI() + len);
+						SETDI(DI() + len);
+						if (a32) R32(1) -= k; else R16(1) -= k;
+						continue;
+					}
+				}
 				uword v = LDN(sg, SI());
 				STN(SEG_ES, DI(), v);
 				SETSI(SI() + dir);
@@ -1735,6 +1796,25 @@ rare_ip:
 				break;
 			}
 			while (a32 ? R32(1) : R16(1)) {
+				uword cnt = a32 ? R32(1) : R16(1);
+				if (dir > 0 && cnt > 1) {
+					uword ld = cpu->seg[SEG_ES].base + DI();
+					uword k = fc_chunk(DI(), ld, am, n);
+					if (cnt < k) k = cnt;
+					uword len = k * n;
+					u8 *hd = k ? fc_span(cpu, &w, SEG_ES, ld, len, true) : NULL;
+					if (hd) {
+						if (n == 1)
+							memset(hd, R8(0), len);
+						else if (n == 2)
+							for (uword i = 0; i < len; i += 2) *(fc_u16u *)(hd + i) = R16(0);
+						else
+							for (uword i = 0; i < len; i += 4) *(fc_u32u *)(hd + i) = R32(0);
+						SETDI(DI() + len);
+						if (a32) R32(1) -= k; else R16(1) -= k;
+						continue;
+					}
+				}
 				STN(SEG_ES, DI(), R32(0));
 				SETDI(DI() + dir);
 				if (a32) R32(1)--; else R16(1)--;

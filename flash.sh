@@ -6,7 +6,7 @@
 #   - picotool loads and verifies the image (-v -x) by the chip's serial;
 #   - a load that did not say OK fails the script.
 #
-# Usage: ./flash.sh [image.uf2]          (default: the newest build/lib/*.uf2)
+# Usage: ./flash.sh [image.uf2]          (default: the newest build-*/*.uf2)
 # Environment: MASTER_SER (default: FRANK Next master on the bench)
 #
 # Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
@@ -15,7 +15,7 @@
 set -u
 cd "$(dirname "$0")"
 SER=${MASTER_SER:-A300F93AED82B232}
-IMG=${1:-$(ls -t build/lib/*.uf2 2>/dev/null | head -1)}
+IMG=${1:-$(ls -t build-*/*.uf2 2>/dev/null | head -1)}
 [ -n "$IMG" ] && [ -f "$IMG" ] || { echo "no image: run ./build.sh" >&2; exit 1; }
 
 in_bootsel() { timeout 3 picotool info -d --ser "$SER" >/dev/null 2>&1; }

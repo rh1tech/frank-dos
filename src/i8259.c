@@ -51,6 +51,7 @@ struct PicState2 {
 	PicState pics[2];
 	void (*raise_fn)(void *, PicState2 *);
 	void *obj;
+	uint32_t irq1_epoch;	/* counts IRQ 1 acknowledges (never 0) */
 };
 
 /* set irq level. If an edge is detected, then the IRR is set to 1 */
@@ -133,6 +134,23 @@ void __not_in_flash_func(i8259_set_irq)(PicState2 *s, int irq, int level)
 	pic_update_irq(s);
 }
 
+/* A device's request taken back before INTA (the PIT's mode 0 reload). An
+ * interrupt already acknowledged stays in ISR until its EOI. */
+void i8259_withdraw_irq(PicState2 *s, int irq)
+{
+	PicState *p = &s->pics[irq >> 3];
+	const uint8_t mask = 1u << (irq & 7);
+	p->irr &= ~mask;
+	p->last_irr &= ~mask;
+	pic_update_irq(s);
+}
+
+/* The IRQ 1 now in service (its acknowledge's number), 0 if none */
+uint32_t i8259_irq1_epoch(PicState2 *s)
+{
+	return (s->pics[0].isr & 2u) ? s->irq1_epoch : 0;
+}
+
 /* acknowledge interrupt 'irq' */
 static inline void pic_intack(PicState *s, int irq)
 {
@@ -152,6 +170,8 @@ int i8259_read_irq(PicState2 *s)
 	irq = pic_get_irq(&s->pics[0]);
 	if (irq >= 0) {
 		pic_intack(&s->pics[0], irq);
+		if (irq == 1 && ++s->irq1_epoch == 0)
+			++s->irq1_epoch;
 		if (irq == 2) {
 			irq2 = pic_get_irq(&s->pics[1]);
 			if (irq2 >= 0) {

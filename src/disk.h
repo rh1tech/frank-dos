@@ -36,7 +36,7 @@ uint32_t fdds_types();
 const char* fdd_get_filename(int i);
 const char* ata_get_filename(int i);
 
-typedef struct FIL_s FIL;
+#include "ff.h"
 FIL* fdd_get_file(uint8_t);
 FIL* ata_get_file(uint8_t drivenum);
 uint16_t ata_get_cyls(uint8_t drivenum);

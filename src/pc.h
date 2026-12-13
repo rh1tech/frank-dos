@@ -120,6 +120,7 @@ typedef struct {
 	long mem_size;
 	long vga_mem_size;
 	const char *ata[4];
+	char *images;          /* images= (config.ini): the disk images' directory */
 	int iscd[4];
 	const char *fdd[2];
 	int redirector;

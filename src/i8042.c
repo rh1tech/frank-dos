@@ -36,6 +36,7 @@ static int after_eq(uint32_t a, uint32_t b)
 }
 
 #include "i8042.h"
+#include "i8259.h"
 #include "i386.h"
 
 #ifdef BUILD_ESP32
@@ -111,6 +112,12 @@ struct KBDState {
     void (*set_irq)(void *pic, int irq, int level);
     void *sys;
     void (*system_reset_request)(void *sys);
+    /* the keyboard byte read in the IRQ 1 now in service: a second read
+     * in the same handler (a game's hook, then the BIOS it chains to)
+     * gets it again, as from the 8042's one-byte output buffer, instead
+     * of the next queued byte (the 48h of E0 48, an arrow) */
+    uint32_t irq1_read_epoch;
+    uint8_t irq1_read_byte;
 };
 
 /* A20 gate — controlled by KBC commands 0xDD/0xDF and output port bit 1.
@@ -200,6 +207,7 @@ static void kbd_queue(KBDState *s, int b, int aux)
 void kbd_write_command(void *opaque, uint32_t addr, uint32_t val)
 {
     KBDState *s = opaque;
+    s->irq1_read_epoch = 0;   /* the answer (ACK) is a new byte */
 
 #if defined(DEBUG_KBD)
     printf("kbd: write cmd=0x%02x\n", val);
@@ -274,10 +282,18 @@ uint32_t kbd_read_data(void *opaque, uint32_t addr)
 {
     KBDState *s = opaque;
     uint32_t val;
-    if (s->pending == KBD_PENDING_AUX)
+    if (s->pending == KBD_PENDING_AUX) {
         val = ps2_read_data(s->mouse);
-    else
+    } else {
+        const uint32_t epoch = i8259_irq1_epoch(s->pic);
+        if (epoch && s->irq1_read_epoch == epoch)
+            return s->irq1_read_byte;
         val = ps2_read_data(s->kbd);
+        if (epoch) {
+            s->irq1_read_epoch = epoch;
+            s->irq1_read_byte = (uint8_t)val;
+        }
+    }
 #ifdef DEBUG_KBD
     printf("kbd: read data=0x%02x\n", val);
 #endif
@@ -287,6 +303,7 @@ uint32_t kbd_read_data(void *opaque, uint32_t addr)
 void kbd_write_data(void *opaque, uint32_t addr, uint32_t val)
 {
     KBDState *s = opaque;
+    s->irq1_read_epoch = 0;   /* the answer (ACK) is a new byte */
 
 #ifdef DEBUG_KBD
     printf("kbd: write data=0x%02x\n", val);

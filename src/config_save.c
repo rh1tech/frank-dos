@@ -9,7 +9,7 @@
 
 #include "config_save.h"
 #include "board_config.h"
-#include "disk.h"
+#include "hle/hle.h"
 #include "ff.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,14 +35,16 @@ static int cfg_mouse = 1;
 static int cfg_nes_mouse = 0;
 static int cfg_nes_joystick = 0;
 static int cfg_usb_joystick = 0;
-static int cfg_cpu_freq = CPU_CLOCK_MHZ;
-static int cfg_psram_freq = PSRAM_MAX_FREQ_MHZ;
-static int cfg_flash_freq = FLASH_MAX_FREQ_MHZ;
+static int cfg_cpu_freq = FRANK_CPU_MHZ;     /* (kept in the file; the clocks are the board's) */
+static int cfg_psram_freq = FRANK_PSRAM_MHZ;
+static int cfg_flash_freq = FRANK_FLASH_MHZ;
 static int cfg_frk = 0;
 static int cfg_frk_pin = 50, cfg_frk_hot = 2;   /* frank-dos: frk_pin=% of the code cache pinned, frk_hot=fcore's heat (src/frk.h) */          /* frank-dos: frk=KB, the store for .FRK sidecars (jit=4; 0: none) */
 static int cfg_boot_sd = 0;     /* frank-dos: boot=sd, the card's own FAT is C: (no hard disk image) */
-static int cfg_jit = 2;         /* the CPU core (read at boot): 0 classic, 1 the real-mode JIT, 2 the fast loops, 3 the 16-bit block engine, 4 the x86 JIT */
+static int cfg_jit = 2;         /* the CPU core (read at boot): 0 classic, 2 the fast loops, 4 the x86 JIT */
 static int cfg_volume = 15;
+static int cfg_audio_out = 0;   /* audio.h AUDIO_OUTPUT_*: 0 the board's analog output */
+static int cfg_welcome = 1;     /* the boot screens (ui/welcome.c) */
 static int cfg_voltage = -1;  /* -1 = auto (by cpu_freq) */
 static int cfg_mouse_invert_y = 0;
 static int cfg_mouse_sensitivity = 4;  /* 0..8; 4 = 1x */
@@ -243,6 +245,21 @@ void config_set_volume(int vol) {
         cfg_changed = true;
     }
 }
+int config_get_audio_out(void) { return cfg_audio_out; }
+void config_set_audio_out(int out) {
+    if (cfg_audio_out != out) {
+        cfg_audio_out = out;
+        cfg_changed = true;
+        cfg_hw_changed = true;
+    }
+}
+int config_get_welcome(void) { return cfg_welcome; }
+void config_set_welcome(int on) {
+    if (cfg_welcome != on) {
+        cfg_welcome = on;
+        cfg_changed = true;
+    }
+}
 int config_get_voltage(void) { return cfg_voltage; }
 void config_set_voltage(int v) {
     if (cfg_voltage != v) {
@@ -310,21 +327,14 @@ bool config_save_all(void) {
 
     // Disks (must be in [pc] section)
     write_line(&fp, "\n; Disk images\n");
-    for (int i = 0; i < 2; i++) {
-        const char *fname = fdd_get_filename(i);
-        if (fname && fname[0]) {
-            snprintf(line, sizeof(line), "fd%c=%s\n", 'a' + i, fname);
-            write_line(&fp, line);
-        }
-    }
+    /* (INT 13h's images, and their directory: this file is read before the
+     * one they may have come from, 386/config.ini, which implied it) */
+    snprintf(line, sizeof(line), "images=%s\n", int13_image_dir());
+    write_line(&fp, line);
     for (int i = 0; i < 4; i++) {
-        const char *fname = ata_get_filename(i);
+        const char *fname = int13_image_name(i);
         if (fname && fname[0]) {
-            if (ata_is_cdrom(i)) {
-                snprintf(line, sizeof(line), "cd%c=%s\n", 'a' + i, fname);
-            } else {
-                snprintf(line, sizeof(line), "hd%c=%s\n", 'a' + i, fname);
-            }
+            snprintf(line, sizeof(line), "%s%c=%s\n", i < 2 ? "fd" : "hd", 'a' + (i & 1), fname);
             write_line(&fp, line);
         }
     }
@@ -371,6 +381,10 @@ bool config_save_all(void) {
     snprintf(line, sizeof(line), "volume=%d\n", cfg_volume);
     write_line(&fp, line);
     snprintf(line, sizeof(line), "voltage=%d\n", cfg_voltage);
+    write_line(&fp, line);
+    snprintf(line, sizeof(line), "audio_out=%d\n", cfg_audio_out);
+    write_line(&fp, line);
+    snprintf(line, sizeof(line), "welcome=%d\n", cfg_welcome);
     write_line(&fp, line);
     snprintf(line, sizeof(line), "mouse_invert_y=%d\n", cfg_mouse_invert_y);
     write_line(&fp, line);
@@ -437,11 +451,15 @@ int parse_frank_386_ini(void* user, const char* section,
     } else if (strcmp(name, "flash_freq") == 0) {
         cfg_flash_freq = atoi(value);
     } else if (strcmp(name, "jit") == 0) {
-        cfg_jit = atoi(value);            /* 0 classic, 1 the JIT, 2 the fast loops, 3 the 16-bit block engine, 4 the x86 JIT */
-        if (cfg_jit < 0 || cfg_jit > 4)
-            cfg_jit = 1;
+        cfg_jit = atoi(value);            /* 0 classic, 2 the fast loops, 4 the x86 JIT */
+        if (cfg_jit != 0 && cfg_jit != 4)
+            cfg_jit = 2;                  /* (1, the old JIT, and 3, the block engine, are gone) */
     } else if (strcmp(name, "volume") == 0) {
         cfg_volume = atoi(value);
+    } else if (strcmp(name, "audio_out") == 0) {
+        cfg_audio_out = atoi(value) & 3;
+    } else if (strcmp(name, "welcome") == 0) {
+        cfg_welcome = atoi(value) != 0;
     } else if (strcmp(name, "voltage") == 0) {
         cfg_voltage = atoi(value);
     } else if (strcmp(name, "mouse_invert_y") == 0) {

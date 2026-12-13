@@ -259,7 +259,7 @@ static int name_match(const char *pat, const char *s)
 	return 0;
 }
 
-FRESULT f_opendir(DIR *dp, const TCHAR *path)
+FRESULT f_opendir(FFDIR *dp, const TCHAR *path)
 {
 	char p[1024];
 	host_path(p, sizeof p, path);
@@ -275,7 +275,7 @@ FRESULT f_opendir(DIR *dp, const TCHAR *path)
 	return FR_OK;
 }
 
-FRESULT f_closedir(DIR *dp)
+FRESULT f_closedir(FFDIR *dp)
 {
 	if (!dp->obj.fs)
 		return FR_INVALID_OBJECT;
@@ -286,7 +286,7 @@ FRESULT f_closedir(DIR *dp)
 
 const char *host_dir_path(int h);
 
-FRESULT f_readdir(DIR *dp, FILINFO *fno)
+FRESULT f_readdir(FFDIR *dp, FILINFO *fno)
 {
 	if (!dp->obj.fs)
 		return FR_INVALID_OBJECT;
@@ -308,7 +308,7 @@ FRESULT f_readdir(DIR *dp, FILINFO *fno)
 	}
 }
 
-FRESULT f_findnext(DIR *dp, FILINFO *fno)
+FRESULT f_findnext(FFDIR *dp, FILINFO *fno)
 {
 	for (;;) {
 		FRESULT r = f_readdir(dp, fno);
@@ -319,7 +319,7 @@ FRESULT f_findnext(DIR *dp, FILINFO *fno)
 	}
 }
 
-FRESULT f_findfirst(DIR *dp, FILINFO *fno, const TCHAR *path, const TCHAR *pattern)
+FRESULT f_findfirst(FFDIR *dp, FILINFO *fno, const TCHAR *path, const TCHAR *pattern)
 {
 	FRESULT r = f_opendir(dp, path);
 	if (r != FR_OK)

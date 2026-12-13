@@ -9,8 +9,8 @@
  */
 
 #include "diskui.h"
-#include "vga_osd.h"
-#include "disk.h"
+#include "ui/osd.h"
+#include "hle/hle.h"
 #include "config_save.h"
 #include "ff.h"
 #include <string.h>
@@ -28,12 +28,10 @@ typedef enum {
 // Drive table — matches DiskUIDrive enum order from diskui.h
 // NOTE: update diskui.h (DriveInfo, DiskUIDrive, DRIVE_TOTAL) to match
 static const DriveInfo drive_table[DRIVE_TOTAL] = {
-    { "FDD-0",  "Floppy"   },  // DRIVE_FDD0
-    { "FDD-1",  "Floppy"   },  // DRIVE_FDD1
-    { "ATA0-0", "ATA Disk" },  // DRIVE_ATA0_0
-    { "ATA0-1", "ATA Disk" },  // DRIVE_ATA0_1
-    { "ATA1-0", "ATA Disk" },  // DRIVE_ATA1_0
-    { "ATA1-1", "ATA Disk" },  // DRIVE_ATA1_1
+    { "A:", "Floppy"    },  // DRIVE_FDD0
+    { "B:", "Floppy"    },  // DRIVE_FDD1
+    { "C:", "Hard disk" },  // DRIVE_HDD0
+    { "D:", "Hard disk" },  // DRIVE_HDD1
 };
 
 // File listing (reduced size to save SRAM)
@@ -51,8 +49,8 @@ static int file_scroll_offset = 0;
 // Empty string = eject, non-empty = new filename
 static char pending_filename[DRIVE_TOTAL][MAX_FILENAME_LEN];
 static bool pending_changed[DRIVE_TOTAL];  // true if user modified this drive
-static bool reboot_required;               // true if any ATA drive was changed
-static char file_list[MAX_FILES][MAX_FILENAME_LEN];
+static bool reboot_required;               // true if a hard disk was changed
+static char file_list[MAX_FILES][MAX_FILENAME_LEN] __attribute__((section(".psram_bss")));
 static int  file_count   = 0;
 static int  plasma_frame = 0;  // Animation frame counter
 
@@ -85,12 +83,9 @@ static void reset_pending(void);
 // Helpers
 // --------------------------------------------------------------------------
 
+/* the images are INT 13h's (hle/int13.c), drives 0..3 = A:..D: */
 static const char *get_drive_filename(int drive_idx) {
-    if (drive_idx < 2) {
-        return fdd_get_filename(drive_idx);      // FDD-0 / FDD-1
-    } else {
-        return ata_get_filename(drive_idx - 2);  // ATA0-0 .. ATA1-1
-    }
+    return int13_image_name(drive_idx);
 }
 
 // Get the display filename for a drive (pending or current)
@@ -102,22 +97,11 @@ static const char *get_display_filename(int drive_idx) {
     return get_drive_filename(drive_idx);
 }
 
-static bool file_is_iso(const char *filename) {
-    if (!filename) return false;
-    char *ext = strrchr(filename, '.');
-    if (!ext) return false;
-    if (strcasecmp(ext, ".iso") == 0) return true;
-    return false;
-}
-
 // Returns true if the extension is valid for the given drive type.
 static bool ext_accepted_for_drive(const char *ext, int drive_idx) {
-    if (strcasecmp(ext, ".iso") == 0) return true;
     if (strcasecmp(ext, ".img") == 0) return true;
-    if (strcasecmp(ext, ".ima") == 0) return true;
-    if (strcasecmp(ext, ".vhd") == 0) return true;
-    if (strcasecmp(ext, ".bin") == 0) return true;
-    return false;
+    if (drive_idx < 2) return strcasecmp(ext, ".ima") == 0;
+    return strcasecmp(ext, ".vhd") == 0;
 }
 
 static void reset_pending(void) {
@@ -185,7 +169,7 @@ static void draw_main_menu(void) {
         osd_fill(MENU_X + 2, y, MENU_W - 4, 1, ' ', attr);
 
         char line[64];
-        snprintf(line, sizeof(line), "[%-7s] %-10s", drive_table[i].label, drive_table[i].type_name);
+        snprintf(line, sizeof(line), "%s  %-10s", drive_table[i].label, drive_table[i].type_name);
         osd_print(MENU_X + 2, y, line, attr);
 
         const char *filename = get_display_filename(i);
@@ -272,14 +256,14 @@ static void draw_file_browser(void) {
 // --------------------------------------------------------------------------
 
 static void scan_disk_images(int drive_idx) {
-    DIR dir;
+    FFDIR dir;
     FILINFO fno;
     FRESULT res;
 
     file_count = 0;
     memset(file_list, 0, sizeof(file_list));
 
-    res = f_opendir(&dir, "386");
+    res = f_opendir(&dir, int13_image_dir());
     if (res != FR_OK) return;
 
     while (file_count < MAX_FILES) {
@@ -349,29 +333,13 @@ static void apply_and_close(void) {
     for (int i = 0; i < DRIVE_TOTAL; i++) {
         if (!pending_changed[i]) continue;
 
-        if (pending_filename[i][0] == '\0') {
-            // Eject
-            if (i < 2) {
-                ejectdisk(i, true);
-            } else {
-                ejectdisk(i - 2, false);
-            }
-        } else {
-            // Insert
-            if (i < 2) {
-                insertdisk(i, true, false, pending_filename[i]);
-            } else {
-                int ata_index = i - 2;
-                bool is_cdrom = file_is_iso(pending_filename[i]);
-                insertdisk(ata_index, false, is_cdrom, pending_filename[i]);
-            }
-        }
+        /* A:, B: at once; C:, D: at the restart below */
+        int13_change_image(i, pending_filename[i]);
     }
 
     config_save_disks();
 
     if (reboot_required) {
-        *(uint32_t*)(0x20000000 + (512ul << 10) - 32) = 0x1927fa52;
         extern void __attribute__((noreturn)) platform_reboot(bool bootsel);
         platform_reboot(false);
     }
@@ -422,10 +390,8 @@ bool diskui_handle_key(int keycode, bool is_down) {
                 // Quick selection by drive number
                 case KEY_A: selected_row = DRIVE_FDD0;   draw_main_menu(); break;
                 case KEY_B: selected_row = DRIVE_FDD1;   draw_main_menu(); break;
-                case KEY_C: selected_row = DRIVE_ATA0_0; draw_main_menu(); break;
-                case KEY_D: selected_row = DRIVE_ATA0_1; draw_main_menu(); break;
-                case KEY_E: selected_row = DRIVE_ATA1_0; draw_main_menu(); break;
-                case KEY_F: selected_row = DRIVE_ATA1_1; draw_main_menu(); break;
+                case KEY_C: selected_row = DRIVE_HDD0; draw_main_menu(); break;
+                case KEY_D: selected_row = DRIVE_HDD1; draw_main_menu(); break;
             }
             break;
 
