@@ -38,10 +38,10 @@ static int cfg_usb_joystick = 0;
 static int cfg_cpu_freq = FRANK_CPU_MHZ;     /* (kept in the file; the clocks are the board's) */
 static int cfg_psram_freq = FRANK_PSRAM_MHZ;
 static int cfg_flash_freq = FRANK_FLASH_MHZ;
-static int cfg_frk = 0;
+static int cfg_frk = 1536;
 static int cfg_frk_pin = 85, cfg_frk_hot = 2;   /* frank-dos: frk_pin=% of the code cache pinned, frk_hot=fcore's heat (src/frk.h) */          /* frank-dos: frk=KB, the store for .FRK sidecars (jit=4; 0: none) */
 static int cfg_boot_sd = 0;     /* frank-dos: boot=sd, the card's own FAT is C: (no hard disk image) */
-static int cfg_jit = 2;         /* the CPU core (read at boot): 0 classic, 2 the fast loops, 4 the x86 JIT */
+static int cfg_jit = 4;         /* the CPU core (read at boot): 0 classic, 2 the fast loops, 4 the x86 JIT */
 static int cfg_volume = 15;
 static int cfg_audio_out = 0;   /* audio.h AUDIO_OUTPUT_*: 3 HDMI, else the I2S DAC */
 static int cfg_welcome = 1;     /* the boot screens (ui/welcome.c) */

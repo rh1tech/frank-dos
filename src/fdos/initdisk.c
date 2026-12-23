@@ -1061,7 +1061,7 @@ static int ProcessDisk(CPU* cpu, int scanType, unsigned drive, int PartitionsToI
     /* Read the Primary Partition Table. */
 ReadNextPartitionTable:
     strangeHardwareLoop = 0;
-    strange_restart:
+    strange_restart: ;
   // used only on the init-time
   dos_far_ptr InitDiskTransferBuffer = MK_FP(0x8000, 0000);
 

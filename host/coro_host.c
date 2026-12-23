@@ -1,4 +1,72 @@
 /* Host coroutines on ucontext (deprecated on macOS, still there); from frank-react. */
+#ifdef _WIN32
+/* Windows: fibers, on stacks of their own (the system checks a thread's stack
+ * limits, so the caller's stack in the guest RAM stays unused) */
+#define WIN32_LEAN_AND_MEAN
+#define _WIN32_WINNT 0x0601
+#include <windows.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include "hle/coro.h"
+
+struct coro {
+	void *fiber;
+	void (*fn)(void *);
+	void *arg;
+	void *stack;
+	size_t size;
+};
+
+static void CALLBACK trampoline(void *p)
+{
+	coro_t *c = p;
+	c->fn(c->arg);
+	abort();                    /* a coroutine never returns */
+}
+
+coro_t *coro_self_main(void)
+{
+	coro_t *c = calloc(1, sizeof *c);
+	if (c)
+		c->fiber = IsThreadAFiber() ? GetCurrentFiber() : ConvertThreadToFiber(NULL);
+	return c;
+}
+
+coro_t *coro_new(void (*fn)(void *), void *arg, void *stack, size_t size)
+{
+	coro_t *c = calloc(1, sizeof *c);
+	if (!c)
+		return NULL;
+	c->fn = fn;
+	c->arg = arg;
+	c->stack = stack;
+	c->size = size;
+	c->fiber = CreateFiberEx(64 << 10, 1 << 20, 0, trampoline, c);
+	if (!c->fiber) {
+		free(c);
+		return NULL;
+	}
+	return c;
+}
+
+void coro_free(coro_t *c)
+{
+	if (c && c->fn)             /* (not the thread's own) */
+		DeleteFiber(c->fiber);
+	free(c);
+}
+
+void coro_switch(coro_t *from, coro_t *to)
+{
+	(void)from;
+	SwitchToFiber(to->fiber);
+}
+
+void coro_nolimit(coro_t *c) { (void)c; }
+
+/* what of its stack in the guest RAM is in use: only the end, as far as anyone can tell */
+void *coro_sp(coro_t *c) { return (uint8_t *)c->stack + c->size - 256; }
+#else
 #define _XOPEN_SOURCE 700
 #ifdef __APPLE__
 #define _DARWIN_C_SOURCE
@@ -78,3 +146,4 @@ void *coro_sp(coro_t *c)
 #error "coro_sp: this host's ucontext layout"
 #endif
 }
+#endif

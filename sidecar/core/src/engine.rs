@@ -77,10 +77,11 @@ impl Session {
         let out = work.0.join("out");
         std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
         let mut a = src.prepare(prog, args, &work.0)?;
-        a.extend(["-frk".into(), out.display().to_string(), "-frkonly".into(), prog.name().to_uppercase()]);
+        a.extend(["-frk".into(), "out".into(), "-frkonly".into(), prog.name().to_uppercase()]);
         let exe = std::env::current_exe().map_err(|e| format!("this program's file: {e}"))?;
         let mut cmd = Command::new(exe);
-        cmd.arg(FLAG).args(&a).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        // (in the work folder: C's file calls would not take a Cyrillic path to it on Windows)
+        cmd.arg(FLAG).args(&a).current_dir(&work.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

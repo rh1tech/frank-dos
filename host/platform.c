@@ -9,19 +9,26 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
-#include <dlfcn.h>
 #include <pthread.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <fcntl.h>
+#include <io.h>
+#else
+#include <dlfcn.h>
+#include <execinfo.h>
+#include <sys/mman.h>
+#include <sys/ucontext.h>
+#endif
 #ifdef __APPLE__
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #endif
-#include <execinfo.h>
-#include <sys/ucontext.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -29,7 +36,33 @@
 
 #define HOST_PSRAM_BYTES (16u << 20)
 
+#ifdef _WIN32
+static LONG WINAPI on_fault(EXCEPTION_POINTERS *e)
+{
+	fprintf(stderr, "host: signal %08lx at address %p, code %p (image base %p)\n",
+		(unsigned long)e->ExceptionRecord->ExceptionCode,
+		e->ExceptionRecord->NumberParameters > 1 ? (void *)e->ExceptionRecord->ExceptionInformation[1] : NULL,
+		e->ExceptionRecord->ExceptionAddress, (void *)GetModuleHandleA(NULL));
+	fflush(stderr);
+	_exit(139);
+}
+
+void host_faults(void)
+{
+	SetUnhandledExceptionFilter(on_fault);
+}
+
 /* before any constructor: guest_ref.hpp's and the C++ statics' may touch it */
+__attribute__((constructor(101))) static void host_map_psram(void)
+{
+	void *want = (void *)(uintptr_t)FRANK_PSRAM_BASE;
+	if (VirtualAlloc(want, HOST_PSRAM_BYTES, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) != want) {
+		fprintf(stderr, "host: cannot map the guest RAM at %p (%lu)\n", want, (unsigned long)GetLastError());
+		exit(1);
+	}
+	_fmode = _O_BINARY;             /* (every file's bytes as they are) */
+}
+#else
 /* a crash prints where it happened (the coroutines' stacks are in the guest RAM) */
 static void on_fault(int sig, siginfo_t *si, void *uc)
 {
@@ -104,9 +137,9 @@ void host_faults(void)
 	sigaction(SIGABRT, &sa, NULL);
 }
 
+/* before any constructor: guest_ref.hpp's and the C++ statics' may touch it */
 __attribute__((constructor(101))) static void host_map_psram(void)
 {
-
 	void *want = (void *)(uintptr_t)FRANK_PSRAM_BASE;
 	/* MAP_FIXED replaces whatever is there: make sure nothing is */
 #ifdef __APPLE__
@@ -127,6 +160,8 @@ __attribute__((constructor(101))) static void host_map_psram(void)
 		exit(1);
 	}
 }
+
+#endif
 
 uint64_t time_us_64(void)
 {

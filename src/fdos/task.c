@@ -2759,7 +2759,11 @@ void doom_stack_guard_check(unsigned stage)
   if (doom_diag_native_stack_bottom == 0 || doom_diag_native_stack_top == 0)
     return;
 
+#if defined(__arm__) || defined(__aarch64__)
   __asm volatile ("mov %0, sp" : "=r" (sp));
+#else
+  sp = (uintptr_t)__builtin_frame_address(0);
+#endif
 
   if (sp < doom_diag_native_stack_bottom ||
       sp > doom_diag_native_stack_top ||
@@ -5969,7 +5973,11 @@ static uint32_t native_stack_free(void)
 {
 #if defined(__arm__) || defined(__thumb__)
   uint32_t sp;
+#if defined(__arm__) || defined(__aarch64__)
   __asm volatile ("mov %0, sp" : "=r" (sp));
+#else
+  sp = (uintptr_t)__builtin_frame_address(0);
+#endif
   uint32_t floor = (uint32_t)core0_stack_floor_runtime;
   /* The main core0 stack uses the runtime SRAM bounds. Native DOS and WINN
      switch both SP and MSPLIM, including for WINN's individual task stacks. */

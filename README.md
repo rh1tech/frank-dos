@@ -1,6 +1,6 @@
 # FRANK DOS
 
-Native DOS for the RP2350: the FreeDOS kernel, the BIOS and the DOS services run as ARM code. x86 programs run on an i386 core with three engines: frank-386's classic interpreter (`jit=0`), the fast loops (`jit=2`) and an x86 to Thumb-2 JIT (`jit=4`, src/fcore and src/xjit). Native ARM programs (EZ format) run directly on the M33.
+Native DOS for the RP2350: the FreeDOS kernel, the BIOS and the DOS services run as ARM code. x86 programs run on an i386 core with three engines: an x86 to Thumb-2 JIT (`jit=4`, the default, src/fcore and src/xjit), the fast loops (`jit=2`) and frank-386's classic interpreter (`jit=0`). A [sidecar](#frk-sidecars-programs-translated-ahead), made on a PC by [FRANK Sidecar](#frank-sidecar), gives a program its translation ahead of time. Native ARM programs (EZ format) run directly on the M33.
 
 Built on [frank-sdk](https://github.com/rh1tech/frank-sdk) (the `frank-sdk` submodule): its board definitions, HDMI (HSTX or PIO), sound (I2S or HDMI), PS/2 and USB input, the SD card and the console. Boards: M2, M1, OP (Olimex PICO-PC), Z0, and the FRANK Next master (NA rev A, NB rev B). Guest RAM is in PSRAM; files come from the SD card.
 
@@ -65,7 +65,32 @@ build-host/frankdos-host -sd DIR -hda hdd1.img -headless -typeat 8 -type 'mapdri
 - The guest RAM is mapped at the same offsets as the board's PSRAM, and the kernel runs on ucontext coroutines.
 - Native applications load as on the board, but their ARM code cannot run on the Mac. `host/ezapp_host.c` stands in for it: it makes the application runtime's calls (`int386()` through the system table) on the application's own stack.
 
-## .FRK sidecars: programs translated on the Mac
+## FRANK Sidecar
+
+`sidecar/` has the tool that makes sidecars: play a DOS program on the PC once, and it writes `NAME.FRK` beside `NAME.EXE`. It holds the machine of the host runner below, so it needs nothing else installed. It takes a game's folder, one .EXE, or a hard disk image from the card (`386/hdd1.img`), and saves into the same place. The game itself runs on a copy, so nothing else changes there.
+
+- **The app** (macOS, Windows): open or drop the game, press *Play and Record*, play for a few minutes, press *Finish*, then save.
+- **The console tool** (Linux, macOS, Windows):
+
+```
+frank-sidecar list hdd1.img                              # the programs, and which have a sidecar
+frank-sidecar make hdd1.img doom.exe -t 240              # 240 s of DOOM.EXE (its own demos), saved into the image
+frank-sidecar make Games/WOLF3D/WOLF3D.EXE --play        # played in the terminal
+frank-sidecar make Games/WOLF3D/WOLF3D.EXE -t 60 -k '12: |16:\r|20:{106}' -- tedlevel 1
+frank-sidecar info DOOM.FRK
+```
+
+What the session never reached is not in the sidecar, and the board translates it as it runs. Record what should be fast: a level or two, or the game's own demos, with the sound on as on the board.
+
+Building needs Rust, CMake, nasm, Python 3 and a C++ compiler:
+
+```
+cd sidecar && cargo build --release                      # target/release/frank-sidecar
+cd sidecar/app && npm install && npx tauri build         # the app (macOS: .app and .dmg)
+sidecar/build-remote.sh HOST linux-x86_64 linux-aarch64 windows   # on a Linux host with Docker, over ssh: sidecar/out/
+```
+
+## .FRK sidecars: programs translated ahead
 
 jit=4 translates a block only after it has run 16 times, and its SRAM code cache flushes when full. A sidecar removes the translation for one program: the host runner runs the program, translates every block it reaches the way the board would, and writes the result to `NAME.FRK`. Copied next to `NAME.EXE` on the card, it is read into PSRAM when DOS loads the program. The hottest blocks, by the host's counts, are copied into the SRAM code cache at once and stay there. The others run from PSRAM, where they lie. On the M2, with their sidecars and without: DOOM813H (real mode) 41.5 and 26.6 fps, Doom 286 26.8 and about 20 fps. The original DOOM 1.9 (32-bit, DOS/4GW, 320x200 at full detail) runs its demo3 at 27.6 fps with its sidecar, Sound Blaster effects and music, 33.8 without sound; the first 200 frames ran at about 5 fps on jit=2.
 
@@ -77,10 +102,9 @@ tools/frk.py DIR 'cd doom286\rd213{42+12}286 -timedemo demo1\r' D213_286.EXE 60 
 ```
 
 - DIR is booted as C:, so the program must be inside it. The script quits once the program has ended. `build-host-frk/frankdos-host -frk OUT [-frkonly NAME]` does the same by hand, and `-frkcheck` reads a program's sidecar as the board would and compares each block with a fresh translation.
-- On the board, set `jit=4` and `frk=1536` (the store in KB, taken off the guest's RAM; Doom 286's sidecar is 975 KB) in `frankdos.ini`. `frk_pin=85` is the share of the code cache kept for the hottest blocks, `frk_hot=2` how often fcore must reach code that is already translated before it enters it. Programs without a sidecar use that memory for the blocks translated at run time. `~C frk~` shows what was loaded and used, and the last blocks the sidecar lacked.
+- On the board they need `jit=4` and `frk=1536`, which are the defaults (`frankdos.ini`; `frk` is the store in KB, taken off the guest's RAM; Doom 286's sidecar is 975 KB). A bigger sidecar loads the blocks that ran most. `frk_pin=85` is the share of the code cache kept for the hottest blocks, `frk_hot=2` how often fcore must reach code that is already translated before it enters it. Programs without a sidecar use that memory for the blocks translated at run time. `~C frk~` shows what was loaded and used, and the last blocks the sidecar lacked.
 - A block is used only if its x86 bytes are still the ones the host saw, so a stale or wrong sidecar costs speed, not correctness. A sidecar made by a different build of the translator is refused (its source hash is in the file).
 - The program may load at another segment on the board. The words DOS relocated, and the MOVWs made from them, are patched for the difference. Blocks that copied a relocated word some other way are used only at the host's load segment.
-- Only real-mode code inside the program's memory block is kept: 32-bit programs (DOS/4GW, DJGPP) gain nothing yet.
 
 ## The bench
 

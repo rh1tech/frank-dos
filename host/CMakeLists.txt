@@ -61,6 +61,11 @@ set(COMMON_INCS
 set(COMMON_WARN -include ${CMAKE_CURRENT_LIST_DIR}/include/host_compat.h -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -Wno-unused-parameter -Wno-sign-compare -Wno-pointer-to-int-cast
     -Wno-int-to-pointer-cast -Wno-unused-function -Wno-unused-variable)
 
+if(WIN32)
+    # the DOS structures as the board's compiler lays them out, 64-bit file offsets
+    list(APPEND COMMON_WARN -mno-ms-bitfields -D_FILE_OFFSET_BITS=64 -D__USE_MINGW_ANSI_STDIO=1)
+endif()
+
 # the FreeDOS kernel, as the firmware builds it
 set(FDOS_DIR ${TOP}/src/fdos)
 set(FDOS_SOURCES

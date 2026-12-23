@@ -494,126 +494,126 @@ int __not_in_flash_func(dos_api_memcmp)(const void *a,
 }
 
 // To be placed on 0x10100000
-unsigned long __in_systable() __aligned(4096) dos_api_table_ptrs[] = {
-    (unsigned long)get_PC,
-    (unsigned long)ezabi_handlers,
-    (unsigned long)abi_bios_intcall,
-    (unsigned long)dos_phys_read8,
-    (unsigned long)dos_phys_read16,
-    (unsigned long)dos_phys_read32,
-    (unsigned long)dos_phys_write8,
-    (unsigned long)dos_phys_write16,
-    (unsigned long)dos_phys_write32,
-    (unsigned long)psram_size,
-    (unsigned long)vsnprintf,
-    (unsigned long)arm_elf_process_exit,
-    (unsigned long)arm_elf_yield,
-    (unsigned long)__aeabi_idiv,       /* 13: compatibility with API v6 */
-    (unsigned long)__aeabi_idivmod,    /* 14 */
-    (unsigned long)__aeabi_uidiv,      /* 15 */
-    (unsigned long)__aeabi_lmul,       /* 16 */
-    (unsigned long)__aeabi_ldivmod,    /* 17 */
-    (unsigned long)__aeabi_uldivmod,   /* 18 */
-    (unsigned long)dos_math_u32_div, /* 19 */
-    (unsigned long)dos_math_u32_rem, /* 20 */
-    (unsigned long)dos_math_fff_div, /* 21 */
-    (unsigned long)dos_math_fff_mul, /* 22 */
-    (unsigned long)dos_math_ffu32_mul, /* 23 */
-    (unsigned long)dos_math_ddd_div, /* 24 */
-    (unsigned long)dos_math_ddd_mul, /* 25 */
-    (unsigned long)dos_math_ddu32_mul, /* 26 */
-    (unsigned long)dos_math_ddf_mul, /* 27 */
-    (unsigned long)dos_math_ffu32_div, /* 28 */
-    (unsigned long)dos_math_ddu32_div, /* 29 */
-    (unsigned long)trunc, /* 30 */
-    (unsigned long)floor, /* 31 */
-    (unsigned long)pow, /* 32 */
-    (unsigned long)sqrt, /* 33 */
-    (unsigned long)sin, /* 34 */
-    (unsigned long)cos, /* 35 */
-    (unsigned long)tan, /* 36 */
-    (unsigned long)atan, /* 37 */
-    (unsigned long)log, /* 38 */
-    (unsigned long)exp, /* 39 */
-    (unsigned long)powf, /* 40 */
-    (unsigned long)__aeabi_fadd, /* 41 */
-    (unsigned long)__aeabi_fsub, /* 42 */
-    (unsigned long)__aeabi_fmul, /* 43 */
-    (unsigned long)__aeabi_fdiv, /* 44 */
-    (unsigned long)dos_math_fneg, /* 45 */
-    (unsigned long)__aeabi_fcmpeq, /* 46 */
-    (unsigned long)__aeabi_fcmpge, /* 47 */
-    (unsigned long)__aeabi_fcmpgt, /* 48 */
-    (unsigned long)__aeabi_fcmple, /* 49 */
-    (unsigned long)__aeabi_fcmplt, /* 50 */
-    (unsigned long)__aeabi_fcmpun, /* 51 */
-    (unsigned long)__aeabi_i2f, /* 52 */
-    (unsigned long)__aeabi_ui2f, /* 53 */
-    (unsigned long)__aeabi_f2iz, /* 54 */
-    (unsigned long)__aeabi_f2uiz, /* 55 */
-    (unsigned long)__aeabi_l2f, /* 56 */
-    (unsigned long)__aeabi_ul2f, /* 57 */
-    (unsigned long)__aeabi_f2lz, /* 58 */
-    (unsigned long)__aeabi_f2ulz, /* 59 */
-    (unsigned long)__aeabi_dadd, /* 60 */
-    (unsigned long)__aeabi_dsub, /* 61 */
-    (unsigned long)__aeabi_dmul, /* 62 */
-    (unsigned long)__aeabi_ddiv, /* 63 */
-    (unsigned long)dos_math_dneg, /* 64 */
-    (unsigned long)__aeabi_dcmpeq, /* 65 */
-    (unsigned long)__aeabi_dcmpge, /* 66 */
-    (unsigned long)__aeabi_dcmplt, /* 67 */
-    (unsigned long)__aeabi_dcmpgt, /* 68 */
-    (unsigned long)__aeabi_dcmple, /* 69 */
-    (unsigned long)__aeabi_dcmpun, /* 70 */
-    (unsigned long)__aeabi_f2d, /* 71 */
-    (unsigned long)__aeabi_d2f, /* 72 */
-    (unsigned long)__aeabi_i2d, /* 73 */
-    (unsigned long)__aeabi_ui2d, /* 74 */
-    (unsigned long)__aeabi_d2iz, /* 75 */
-    (unsigned long)__aeabi_d2uiz, /* 76 */
-    (unsigned long)__aeabi_l2d, /* 77 */
-    (unsigned long)__aeabi_ul2d, /* 78 */
-    (unsigned long)__aeabi_d2lz, /* 79 */
-    (unsigned long)__aeabi_d2ulz, /* 80 */
-    (unsigned long)__aeabi_idivmod, /* 81 */
-    (unsigned long)__aeabi_idiv, /* 82 */
-    (unsigned long)__aeabi_uidiv, /* 83 */
-    (unsigned long)__aeabi_uidivmod, /* 84 */
-    (unsigned long)__aeabi_lmul, /* 85 */
-    (unsigned long)__aeabi_uldivmod, /* 86 */
-    (unsigned long)__aeabi_ldivmod, /* 87 */
-    (unsigned long)__aeabi_llsr, /* 88 */
-    (unsigned long)__aeabi_llsl, /* 89 */
-    (unsigned long)__aeabi_lasr, /* 90 */
-    (unsigned long)__aeabi_lcmp, /* 91 */
-    (unsigned long)__clzsi2, /* 92 */
-    (unsigned long)__ctzsi2, /* 93 */
-    (unsigned long)__popcountsi2, /* 94 */
-    (unsigned long)__muldc3, /* 95 */
-    (unsigned long)__divdc3, /* 96 */
-    (unsigned long)__mulsc3, /* 97 */
-    (unsigned long)__divsc3, /* 98 */
-    (unsigned long)__powisf2, /* 99 */
-    (unsigned long)__powidf2, /* 100 */
-    (unsigned long)&dos_diag_code, /* 101: native diagnostic latch */
-    (unsigned long)vsscanf, /* 102: libc scanner backend */
-    (unsigned long)dos_api_memcpy, /* 103: SRAM native-app memcpy */
-    (unsigned long)nf_memset, /* 104: shared SRAM memset */
-    (unsigned long)dos_api_memcmp, /* 105: SRAM native-app memcmp */
-    (unsigned long)terminate_requested, /* 106: native process termination state */
-    (unsigned long)arm_ez_get_process_info, /* 107: current EZ process info */
-    (unsigned long)DosMemBlockSize, /* 108: DOS block size by data segment */
-    (unsigned long)dos_api_memmove, /* 109: SRAM native-app memmove */
-    (unsigned long)dos_api_largest_free_block, /* 110: largest free DOS block, bytes */
-    (unsigned long)arm_native_app_malloc, /* 111: application malloc */
-    (unsigned long)arm_native_app_calloc, /* 112: application calloc */
-    (unsigned long)arm_native_app_realloc, /* 113: application realloc */
-    (unsigned long)arm_native_app_free, /* 114: application free */
-    (unsigned long)arm_native_app_malloc_largest, /* 115: largest application block */
-    (unsigned long)dos_video_get_buffer, /* 116: direct gfx_buffer pointer + size */
-    (unsigned long)set_tsr0_callback, /* 117: core0 timer callback chain */
-    (unsigned long)set_tsr1_callback, /* 118: core1 VGA scanline callback chain */
-    (unsigned long)dos_keyboard_get_event_raw, /* 119: native keyboard event queue */
+uintptr_t __in_systable() __aligned(4096) dos_api_table_ptrs[] = {
+    (uintptr_t)get_PC,
+    (uintptr_t)ezabi_handlers,
+    (uintptr_t)abi_bios_intcall,
+    (uintptr_t)dos_phys_read8,
+    (uintptr_t)dos_phys_read16,
+    (uintptr_t)dos_phys_read32,
+    (uintptr_t)dos_phys_write8,
+    (uintptr_t)dos_phys_write16,
+    (uintptr_t)dos_phys_write32,
+    (uintptr_t)psram_size,
+    (uintptr_t)vsnprintf,
+    (uintptr_t)arm_elf_process_exit,
+    (uintptr_t)arm_elf_yield,
+    (uintptr_t)__aeabi_idiv,       /* 13: compatibility with API v6 */
+    (uintptr_t)__aeabi_idivmod,    /* 14 */
+    (uintptr_t)__aeabi_uidiv,      /* 15 */
+    (uintptr_t)__aeabi_lmul,       /* 16 */
+    (uintptr_t)__aeabi_ldivmod,    /* 17 */
+    (uintptr_t)__aeabi_uldivmod,   /* 18 */
+    (uintptr_t)dos_math_u32_div, /* 19 */
+    (uintptr_t)dos_math_u32_rem, /* 20 */
+    (uintptr_t)dos_math_fff_div, /* 21 */
+    (uintptr_t)dos_math_fff_mul, /* 22 */
+    (uintptr_t)dos_math_ffu32_mul, /* 23 */
+    (uintptr_t)dos_math_ddd_div, /* 24 */
+    (uintptr_t)dos_math_ddd_mul, /* 25 */
+    (uintptr_t)dos_math_ddu32_mul, /* 26 */
+    (uintptr_t)dos_math_ddf_mul, /* 27 */
+    (uintptr_t)dos_math_ffu32_div, /* 28 */
+    (uintptr_t)dos_math_ddu32_div, /* 29 */
+    (uintptr_t)trunc, /* 30 */
+    (uintptr_t)floor, /* 31 */
+    (uintptr_t)pow, /* 32 */
+    (uintptr_t)sqrt, /* 33 */
+    (uintptr_t)sin, /* 34 */
+    (uintptr_t)cos, /* 35 */
+    (uintptr_t)tan, /* 36 */
+    (uintptr_t)atan, /* 37 */
+    (uintptr_t)log, /* 38 */
+    (uintptr_t)exp, /* 39 */
+    (uintptr_t)powf, /* 40 */
+    (uintptr_t)__aeabi_fadd, /* 41 */
+    (uintptr_t)__aeabi_fsub, /* 42 */
+    (uintptr_t)__aeabi_fmul, /* 43 */
+    (uintptr_t)__aeabi_fdiv, /* 44 */
+    (uintptr_t)dos_math_fneg, /* 45 */
+    (uintptr_t)__aeabi_fcmpeq, /* 46 */
+    (uintptr_t)__aeabi_fcmpge, /* 47 */
+    (uintptr_t)__aeabi_fcmpgt, /* 48 */
+    (uintptr_t)__aeabi_fcmple, /* 49 */
+    (uintptr_t)__aeabi_fcmplt, /* 50 */
+    (uintptr_t)__aeabi_fcmpun, /* 51 */
+    (uintptr_t)__aeabi_i2f, /* 52 */
+    (uintptr_t)__aeabi_ui2f, /* 53 */
+    (uintptr_t)__aeabi_f2iz, /* 54 */
+    (uintptr_t)__aeabi_f2uiz, /* 55 */
+    (uintptr_t)__aeabi_l2f, /* 56 */
+    (uintptr_t)__aeabi_ul2f, /* 57 */
+    (uintptr_t)__aeabi_f2lz, /* 58 */
+    (uintptr_t)__aeabi_f2ulz, /* 59 */
+    (uintptr_t)__aeabi_dadd, /* 60 */
+    (uintptr_t)__aeabi_dsub, /* 61 */
+    (uintptr_t)__aeabi_dmul, /* 62 */
+    (uintptr_t)__aeabi_ddiv, /* 63 */
+    (uintptr_t)dos_math_dneg, /* 64 */
+    (uintptr_t)__aeabi_dcmpeq, /* 65 */
+    (uintptr_t)__aeabi_dcmpge, /* 66 */
+    (uintptr_t)__aeabi_dcmplt, /* 67 */
+    (uintptr_t)__aeabi_dcmpgt, /* 68 */
+    (uintptr_t)__aeabi_dcmple, /* 69 */
+    (uintptr_t)__aeabi_dcmpun, /* 70 */
+    (uintptr_t)__aeabi_f2d, /* 71 */
+    (uintptr_t)__aeabi_d2f, /* 72 */
+    (uintptr_t)__aeabi_i2d, /* 73 */
+    (uintptr_t)__aeabi_ui2d, /* 74 */
+    (uintptr_t)__aeabi_d2iz, /* 75 */
+    (uintptr_t)__aeabi_d2uiz, /* 76 */
+    (uintptr_t)__aeabi_l2d, /* 77 */
+    (uintptr_t)__aeabi_ul2d, /* 78 */
+    (uintptr_t)__aeabi_d2lz, /* 79 */
+    (uintptr_t)__aeabi_d2ulz, /* 80 */
+    (uintptr_t)__aeabi_idivmod, /* 81 */
+    (uintptr_t)__aeabi_idiv, /* 82 */
+    (uintptr_t)__aeabi_uidiv, /* 83 */
+    (uintptr_t)__aeabi_uidivmod, /* 84 */
+    (uintptr_t)__aeabi_lmul, /* 85 */
+    (uintptr_t)__aeabi_uldivmod, /* 86 */
+    (uintptr_t)__aeabi_ldivmod, /* 87 */
+    (uintptr_t)__aeabi_llsr, /* 88 */
+    (uintptr_t)__aeabi_llsl, /* 89 */
+    (uintptr_t)__aeabi_lasr, /* 90 */
+    (uintptr_t)__aeabi_lcmp, /* 91 */
+    (uintptr_t)__clzsi2, /* 92 */
+    (uintptr_t)__ctzsi2, /* 93 */
+    (uintptr_t)__popcountsi2, /* 94 */
+    (uintptr_t)__muldc3, /* 95 */
+    (uintptr_t)__divdc3, /* 96 */
+    (uintptr_t)__mulsc3, /* 97 */
+    (uintptr_t)__divsc3, /* 98 */
+    (uintptr_t)__powisf2, /* 99 */
+    (uintptr_t)__powidf2, /* 100 */
+    (uintptr_t)&dos_diag_code, /* 101: native diagnostic latch */
+    (uintptr_t)vsscanf, /* 102: libc scanner backend */
+    (uintptr_t)dos_api_memcpy, /* 103: SRAM native-app memcpy */
+    (uintptr_t)nf_memset, /* 104: shared SRAM memset */
+    (uintptr_t)dos_api_memcmp, /* 105: SRAM native-app memcmp */
+    (uintptr_t)terminate_requested, /* 106: native process termination state */
+    (uintptr_t)arm_ez_get_process_info, /* 107: current EZ process info */
+    (uintptr_t)DosMemBlockSize, /* 108: DOS block size by data segment */
+    (uintptr_t)dos_api_memmove, /* 109: SRAM native-app memmove */
+    (uintptr_t)dos_api_largest_free_block, /* 110: largest free DOS block, bytes */
+    (uintptr_t)arm_native_app_malloc, /* 111: application malloc */
+    (uintptr_t)arm_native_app_calloc, /* 112: application calloc */
+    (uintptr_t)arm_native_app_realloc, /* 113: application realloc */
+    (uintptr_t)arm_native_app_free, /* 114: application free */
+    (uintptr_t)arm_native_app_malloc_largest, /* 115: largest application block */
+    (uintptr_t)dos_video_get_buffer, /* 116: direct gfx_buffer pointer + size */
+    (uintptr_t)set_tsr0_callback, /* 117: core0 timer callback chain */
+    (uintptr_t)set_tsr1_callback, /* 118: core1 VGA scanline callback chain */
+    (uintptr_t)dos_keyboard_get_event_raw, /* 119: native keyboard event queue */
     0
 };

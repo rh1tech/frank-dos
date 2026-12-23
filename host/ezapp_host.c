@@ -14,7 +14,7 @@
 #include "../apps/api/pc.h"
 #include "../apps/api/dos.h"
 
-extern unsigned long dos_api_table_ptrs[];  /* src/ezabi/dos_api.c */
+extern uintptr_t dos_api_table_ptrs[];  /* src/ezabi/dos_api.c */
 extern int frank_printf(const char *fmt, ...);
 
 enum { SEG_ES = 0, SEG_CS = 1, SEG_SS = 2, SEG_DS = 3 };

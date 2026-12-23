@@ -63,17 +63,24 @@ fn err<T, E: std::fmt::Display>(what: impl std::fmt::Display, r: std::result::Re
     r.map_err(|e| format!("{what}: {e}"))
 }
 
+/// The whole path, so that a folder has its name even as "."
+fn full(path: &Path) -> Result<PathBuf> {
+    let p = err(path.display(), fs::canonicalize(path))?;
+    // (Windows's own spelling of it, \\?\C:\..., is for nobody to read)
+    Ok(p.to_str().and_then(|s| s.strip_prefix(r"\\?\")).filter(|s| !s.starts_with("UNC")).map(PathBuf::from).unwrap_or(p))
+}
+
 impl Source {
     /// A folder, a disk image, or a program (its folder; the program's path
     /// in it is the second value).
     pub fn open(path: &Path) -> Result<(Source, Option<String>)> {
         let meta = err(path.display(), fs::metadata(path))?;
         if meta.is_dir() {
-            return Ok((Source::Folder(path.to_owned()), None));
+            return Ok((Source::Folder(full(path)?), None));
         }
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         if is_program(&name) {
-            let dir = err(path.display(), fs::canonicalize(path))?;
+            let dir = full(path)?;
             return Ok((Source::Folder(dir.parent().unwrap().to_owned()), Some(name)));
         }
         open_fat(path, false)?;
@@ -120,7 +127,7 @@ impl Source {
     pub fn prepare(&self, prog: &Program, args: &str, work: &Path) -> Result<Vec<String>> {
         let sd = work.join("sd");
         err("work folder", fs::create_dir_all(&sd))?;
-        let mut a = vec!["-sd".to_string(), sd.display().to_string()];
+        let mut a = vec!["-sd".to_string(), "sd".to_string()];
         let dir;
         match self {
             Source::Folder(root) => {

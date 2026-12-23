@@ -21,6 +21,15 @@
 
 #include "ff.h"
 
+#ifdef _WIN32
+#include <io.h>
+#define mkdir(p, mode) mkdir(p)
+#define fsync _commit
+#define localtime_r(t, tm) (*(tm) = *localtime(t), (tm))
+static ssize_t pread(int fd, void *b, size_t n, off_t at) { return lseek(fd, at, SEEK_SET) < 0 ? -1 : read(fd, b, (unsigned)n); }
+static ssize_t pwrite(int fd, const void *b, size_t n, off_t at) { return lseek(fd, at, SEEK_SET) < 0 ? -1 : write(fd, b, (unsigned)n); }
+#endif
+
 const char *host_sd_root = "sd";
 
 static void host_path(char *out, size_t n, const TCHAR *path)

@@ -5,7 +5,9 @@
 #include <stddef.h>
 #include <string.h>
 /// do not include stdio.h, it conflicts with kernel headers
+#if !(defined(FRANK_HOST) && defined(_WIN32))   /* (inline in MinGW's stdio.h) */
 extern "C" int snprintf(char *s, size_t n, const char *fmt, ...);
+#endif
 
 #define new fdos_new
 #define strchr fdos_strchr_compat
