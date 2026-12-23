@@ -18,3 +18,11 @@ char *strlwr(char *s);
 #define _ATTRIBUTE(attrs) __attribute__(attrs)
 #endif
 typedef __builtin_va_list __gnuc_va_list;
+
+/* glibc's C++ <string.h> has a const strchr() next to the plain one, and the
+ * kernel declares its own: the kernel's gets its own name (platform.c) */
+#if defined(__cplusplus) && defined(__linux__)
+#include <string.h>
+extern "C" char *fdos_strchr_host(const char *s, int c);
+#define strchr fdos_strchr_host
+#endif

@@ -5902,3 +5902,15 @@ void *cpu_code_tail(size_t n)
 	return NULL;
 #endif
 }
+
+#if XJIT_ENABLE && XJ_AOT
+/* the host's engine (host/engine.c): the program being recorded (NULL: none
+ * now) and its blocks so far */
+const char *frk_host_status(unsigned *blocks)
+{
+	*blocks = xj_nblks > 1 ? xj_nblks - 1 : 0;
+	return frk_rec.on ? frk_rec.name : NULL;
+}
+
+uint32_t frk_host_translator(void) { return XJ_SRC_HASH; }
+#endif

@@ -821,12 +821,11 @@ static void vga_graphic_refresh(VGAState *s,
     int shift_control = (s->gr[0x05] >> 5) & 3;
     int double_scan = (s->cr[0x09] >> 7);
     int multi_scan, multi_run;
-    if (shift_control != 1) {
+    if (shift_control != 1 && (s->cr[0x17] & 1)) {
         multi_scan = (((s->cr[0x09] & 0x1f) + 1) << double_scan) - 1;
     } else {
-        /* in CGA modes, multi_scan is ignored */
-        /* XXX: is it correct ? */
-        multi_scan = double_scan;
+        /* the CGA modes: 200 lines, each twice on a 400-line picture */
+        multi_scan = h >= 350;
     }
     multi_run = multi_scan;
 
@@ -1237,9 +1236,17 @@ uint32_t __not_in_flash_func(vga_ioport_read)(VGAState *s, uint32_t addr)
      * Some games (like Goblins) poll 0x3BA for vertical retrace even in color mode.
      * Update retrace status on each read so tight polling loops see changes. */
     if (addr == 0x3ba || addr == 0x3da) {
-        /* st01 is updated by the VGA ISR on every scanline — just return it.
-         * Wolf3D polling this port sees exact hardware vblank timing. */
+        /* bit 3: the vertical retrace, from the picture's own timing (Wolf3D
+         * sees the exact blanking); bit 0: no display, which is the vertical
+         * blanking and the end of every line. The lines go by the clock,
+         * 32 us each: a program that waits for them (Duke Nukem 3D before
+         * each of the 256 colours) would wait a whole frame each time. */
         val = s->st01;
+#ifdef RP2350_BUILD
+        val &= ~ST01_DISP_ENABLE;       /* (the driver's bit 0 is the display's, upside down) */
+#endif
+        if ((val & ST01_V_RETRACE) || (get_uticks() & 31) >= 26)
+            val |= ST01_DISP_ENABLE;
         s->ar_flip_flop = 0;
         goto done;
     }

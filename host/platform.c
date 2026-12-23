@@ -6,6 +6,9 @@
  * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
  * SPDX-License-Identifier: MIT
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <dlfcn.h>
 #include <pthread.h>
 #ifdef __APPLE__
@@ -87,7 +90,7 @@ static void on_fault(int sig, siginfo_t *si, void *uc)
 	_exit(128 + sig);
 }
 
-__attribute__((constructor(101))) static void host_map_psram(void)
+void host_faults(void)
 {
 	static char altstack[64 << 10];
 	stack_t ss = { .ss_sp = altstack, .ss_size = sizeof altstack };
@@ -99,6 +102,10 @@ __attribute__((constructor(101))) static void host_map_psram(void)
 	sigaction(SIGBUS, &sa, NULL);
 	sigaction(SIGILL, &sa, NULL);
 	sigaction(SIGABRT, &sa, NULL);
+}
+
+__attribute__((constructor(101))) static void host_map_psram(void)
+{
 
 	void *want = (void *)(uintptr_t)FRANK_PSRAM_BASE;
 	/* MAP_FIXED replaces whatever is there: make sure nothing is */
@@ -210,3 +217,15 @@ char *strlwr(char *s)
 	return s;
 }
 uint32_t host_sysinfo[4];
+
+/* host_compat.h: the kernel's strchr() where the C library's would clash */
+char *fdos_strchr_host(const char *s, int c);
+char *fdos_strchr_host(const char *s, int c)
+{
+	for (;; s++) {
+		if (*s == (char)c)
+			return (char *)s;
+		if (!*s)
+			return NULL;
+	}
+}

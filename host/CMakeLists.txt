@@ -15,7 +15,14 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 set(TOP ${CMAKE_CURRENT_LIST_DIR}/..)
-find_package(SDL2 REQUIRED)
+# -DENGINE_ONLY=ON: only frankengine, the static library the sidecar app
+# (sidecar/) is built around, without SDL2
+set(CMAKE_C_VISIBILITY_PRESET hidden)
+set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+option(ENGINE_ONLY "the sidecar app's engine only" OFF)
+if(NOT ENGINE_ONLY)
+    find_package(SDL2 REQUIRED)
+endif()
 
 set(HLE_ROM_C ${CMAKE_BINARY_DIR}/gen/rom_bin.c)
 add_custom_command(
@@ -29,6 +36,7 @@ set(HOST_FONT_C ${TOP}/src/ui/font8x16.c)
 
 set(COMMON_DEFS
     FRANK_HOST=1
+    panic=frank_panic                           # (macOS's libc has one)
     FRANK_DOS_VERSION_MAJOR=0 FRANK_DOS_VERSION_MINOR=1
     FRANK_PSRAM_BASE=0x400000000000ull
     PICO_ON_DEVICE=0
@@ -68,7 +76,7 @@ target_include_directories(fdos BEFORE PRIVATE
 target_compile_definitions(fdos PRIVATE ${COMMON_DEFS}
     WITHFAT32=1 WITHLFNAPI=1 I386_MODE=1 EMU_CPU_GEN=3 SD_DATA_DIR="dos" SD_DATA_DIR_SLASH="dos/"
     # the kernel's read/close/lseek (its DOS file calls) would take libc's names in the host's executable
-    read=fdos_read close=fdos_close lseek=fdos_lseek)
+    read=fdos_read close=fdos_close lseek=fdos_lseek dup2=fdos_dup2 res_read=fdos_res_read)
 target_compile_options(fdos PRIVATE ${COMMON_WARN}
     -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
     $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti -std=gnu++17 -Wno-c++11-narrowing>)
@@ -82,7 +90,7 @@ add_custom_command(
     DEPENDS ${TOP}/tools/mkfloppy.py ${FLOPPY_FILES}
     COMMENT "Making the system diskette")
 
-add_executable(frankdos-host
+set(HOST_SOURCES
     ${TOP}/src/i386.c ${TOP}/src/pc.c
     ${TOP}/src/i8042.c ${TOP}/src/i8254.c ${TOP}/src/i8257.c ${TOP}/src/i8259.c
     ${TOP}/src/vga.c ${TOP}/src/disk.c ${TOP}/src/ide.c ${TOP}/src/fdd.c ${TOP}/src/pci.c ${TOP}/src/misc.c
@@ -102,18 +110,30 @@ add_executable(frankdos-host
     ${FLOPPY_C}
     ${HOST_FONT_C}
     ${TOP}/frank-sdk/drivers/storage/fatfs/ffunicode.c
-    ${CMAKE_CURRENT_LIST_DIR}/main.c
+    ${CMAKE_CURRENT_LIST_DIR}/machine.c
     ${CMAKE_CURRENT_LIST_DIR}/platform.c
     ${CMAKE_CURRENT_LIST_DIR}/ff_host.c
     ${CMAKE_CURRENT_LIST_DIR}/host_dir.c
     ${CMAKE_CURRENT_LIST_DIR}/coro_host.c)
-target_include_directories(frankdos-host PRIVATE ${COMMON_INCS} ${SDL2_INCLUDE_DIRS})
-target_compile_definitions(frankdos-host PRIVATE ${COMMON_DEFS})
 # the second core and the x86 -> Thumb-2 translator, for .FRK sidecars
 # (src/xjit/xj_frk.inc): -frk DIR records them, -frkcheck checks them;
 # without either the classic interpreter runs, as before
 include(${TOP}/src/xjit/xj_hash.cmake)
 set_source_files_properties(${TOP}/src/i386.c PROPERTIES COMPILE_DEFINITIONS
     "FCORE_ENABLE=1;XJIT_ENABLE=1;XJ_AOT=1;XJ_SRC_HASH=${XJ_SRC_HASH}")
+
+if(ENGINE_ONLY)
+    # (fdos's objects go into the one archive)
+    add_library(frankengine STATIC ${HOST_SOURCES} ${CMAKE_CURRENT_LIST_DIR}/engine.c $<TARGET_OBJECTS:fdos>)
+    target_include_directories(frankengine PRIVATE ${COMMON_INCS})
+    target_compile_definitions(frankengine PRIVATE ${COMMON_DEFS})
+    target_compile_options(frankengine PRIVATE ${COMMON_WARN})
+    install(TARGETS frankengine ARCHIVE DESTINATION lib)
+    return()
+endif()
+
+add_executable(frankdos-host ${HOST_SOURCES} ${CMAKE_CURRENT_LIST_DIR}/main.c)
+target_include_directories(frankdos-host PRIVATE ${COMMON_INCS} ${SDL2_INCLUDE_DIRS})
+target_compile_definitions(frankdos-host PRIVATE ${COMMON_DEFS})
 target_compile_options(frankdos-host PRIVATE ${COMMON_WARN})
 target_link_libraries(frankdos-host PRIVATE fdos ${SDL2_LIBRARIES} m)

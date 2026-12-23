@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FRANK Sidecar</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="app">
+    <aside id="sidebar">
+      <div class="sidebar-top" data-tauri-drag-region></div>
+      <div class="search"><input id="search" type="search" placeholder="Search" autocomplete="off" spellcheck="false"></div>
+      <nav id="list"><div class="list-note">Open a game's folder, its .EXE, or the card's disk image.</div></nav>
+      <div class="open-buttons">
+        <button id="open-folder" class="btn">Open Folder…</button>
+        <button id="open-file" class="btn">Open File…</button>
+      </div>
+    </aside>
+
+    <main>
+      <header id="toolbar" data-tauri-drag-region>
+        <div id="toolbar-title" data-tauri-drag-region>FRANK Sidecar</div>
+        <div id="state" class="device"><span class="dot"></span><span id="state-text"></span></div>
+      </header>
+
+      <section id="intro" class="pane">
+        <div class="steps">
+          <h1>Make a DOS game run faster on FRANK</h1>
+          <ol>
+            <li><b>Open</b> the game's folder, its .EXE, or the disk image from the SD card (<code>386/hdd1.img</code>). You can also drop it here.</li>
+            <li><b>Play</b> it in this window for a few minutes: its code is recorded and translated for the board as it runs. Visit what should be fast.</li>
+            <li><b>Save</b> the .FRK sidecar beside the game. FRANK DOS loads it with the game.</li>
+          </ol>
+          <p class="secondary">The board needs <code>jit=4</code> and <code>frk=1536</code> in <code>frankdos.ini</code>.</p>
+        </div>
+      </section>
+
+      <section id="detail" class="pane" hidden>
+        <h1 id="prog-name"></h1>
+        <p id="prog-meta" class="secondary"></p>
+        <div class="panel">
+          <label class="row"><span class="k">Arguments</span><input id="args" type="text" placeholder="none" autocomplete="off" spellcheck="false" autocapitalize="off"></label>
+          <div class="row"><span class="k">Sidecar</span><span class="v" id="prog-sidecar"></span></div>
+        </div>
+        <div class="cta"><button id="play" class="btn pill">Play and Record</button><span class="cta-note" id="prog-error"></span></div>
+      </section>
+
+      <section id="game" hidden>
+        <div id="stage"><canvas id="screen" width="720" height="480" tabindex="0"></canvas></div>
+        <footer id="bar">
+          <span id="rec"><i></i><span id="rec-text">Starting…</span></span>
+          <span class="spacer"></span>
+          <label class="check"><input id="mute" type="checkbox"> Mute</label>
+          <button id="stop" class="btn">Cancel</button>
+          <button id="done" class="btn primary">Finish</button>
+        </footer>
+      </section>
+    </main>
+  </div>
+
+  <div id="result" class="sheet-layer" hidden>
+    <div class="sheet" role="alertdialog" aria-modal="true" aria-labelledby="result-title">
+      <h2 id="result-title"></h2>
+      <p id="result-text" class="secondary"></p>
+      <div class="sheet-buttons">
+        <button id="result-close" class="btn">Close</button>
+        <button id="result-as" class="btn">Save As…</button>
+        <button id="result-save" class="btn primary"></button>
+      </div>
+    </div>
+  </div>
+
+  <div id="drop" hidden><div>Drop a game, its folder or a disk image</div></div>
+  <script src="keys.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

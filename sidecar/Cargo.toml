@@ -1,0 +1,13 @@
+[workspace]
+members = ["core", "cli", "app/src-tauri"]
+default-members = ["core", "cli"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["Mikhail Matveev <xtreme@rh1.tech>"]
+
+[profile.release]
+strip = true

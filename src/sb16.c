@@ -22,6 +22,11 @@
  * THE SOFTWARE.
  */
 
+/* the host build drains the DMA as the board does */
+#if defined(FRANK_HOST) && !defined(RP2350_BUILD)
+#define RP2350_BUILD 1
+#define SB16_HOST 1
+#endif
 #include "sb16.h"
 #include <pico.h>
 #include <stdio.h>

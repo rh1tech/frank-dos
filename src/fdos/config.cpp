@@ -20,6 +20,9 @@ extern "C" {
 #endif
 #undef strchr
 #undef new
+#if defined(FRANK_HOST) && defined(__linux__)
+#define strchr fdos_strchr_host /* (host_compat.h) */
+#endif
 #ifdef load
 #undef load
 #endif

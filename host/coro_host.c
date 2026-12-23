@@ -73,7 +73,7 @@ void *coro_sp(coro_t *c)
 #elif defined(__linux__) && defined(__aarch64__)
 	return (void *)(uintptr_t)c->uc.uc_mcontext.sp;
 #elif defined(__linux__) && defined(__x86_64__)
-	return (void *)(uintptr_t)c->uc.uc_mcontext.gregs[REG_RSP];
+	return (void *)(uintptr_t)c->uc.uc_mcontext.gregs[15 /* REG_RSP, only named with _GNU_SOURCE */];
 #else
 #error "coro_sp: this host's ucontext layout"
 #endif

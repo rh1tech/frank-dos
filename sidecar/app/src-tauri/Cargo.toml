@@ -1,0 +1,23 @@
+[package]
+name = "frank-sidecar-app"
+description = "FRANK Sidecar: play a DOS game once, get its .FRK sidecar for FRANK DOS"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[features]
+# app/selftest.sh: the window plays a program by itself and says what it shows
+selftest = []
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+sidecar-core = { path = "../../core" }
+tauri = { version = "2", features = ["macos-private-api"] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tauri = { version = "2", features = ["macos-private-api"] }

@@ -46,6 +46,10 @@ static int ascii_to_key(char c) {
     case '\\': return K_BACKSLASH;
     case '.':  return K_DOT;
     case '-':  return K_MINUS;
+    case '_':  return SHIFTED | K_MINUS;
+    case '&':  return SHIFTED | 8;
+    case '=':  return 13;
+    case ',':  return 51;
     case 0x1b: return K_ESC;
     /* Arrow keys, for driving in-game menus. Deliberately punctuation no
      * DOS command line needs - not letters, which would shadow real
