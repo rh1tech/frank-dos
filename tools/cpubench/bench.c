@@ -197,6 +197,7 @@ static void modrm(int r, bool a16, bool regonly)
 
 static void imm(int size) { if (size == 1) b(rnd()); else if (size == 2) d16(rnd()); else d32(rval()); }
 
+static int fzmode;
 static int kmode;        /* fuzzk: what fastloop_m33.S takes (no prefixes, strings, misc) */
 static int rm16;         /* FZMODE 3: real mode, 16-bit code (66h/67h switch to 32 bits);
                          * 4: the same in 16-bit protected mode (CR0.PE, 64 KB segments) */
@@ -283,6 +284,34 @@ static void gen_insn(void)
 		case 6: b(0x6a); b(rnd()); return;
 		default: b(0xe8); d16(0); return;
 		}
+	}
+#endif
+#ifdef FZ_VOL
+	if ((fzmode == 1 || fzmode == 3) && rn(8) == 0) {
+		/* a loop that writes an immediate of its own each time round, now
+		 * and then not quite all of it, or a byte more (xjit's xj_vol) */
+		static const uint8_t rg[] = { 0, 2, 3, 5, 6, 7 };
+		const uint32_t cs0 = fzmode == 1 ? CODE_LIN : 0;
+		uint8_t *const page = mem + (fzmode == 1 ? CODE_LIN : RM_CODE);
+		const int r = rg[rn(6)], two = rm16 ? rn(2) : rn(5) == 0, wsz = rn(8) ? two : !two, form = rn(4);
+		b(0xb9); if (rm16) d16(2 + rn(6)); else d32(2 + rn(6));
+		uint8_t *top = cp;
+		if (rm16) { b(0x2e); if (!wsz) b(0x66); b(0x89); b(6 | r << 3); }
+		else { if (wsz) b(0x66); b(0x89); b(5 | r << 3); }
+		uint8_t *at = cp;
+		if (rm16) d16(0); else d32(0);
+		if (rn(3)) { b(0xeb); b(0); }
+		if (rm16 != two) b(0x66);
+		if (form == 0) b(0xb8 + rg[rn(6)]);
+		else if (form == 1) b(rn(8) << 3 | 5);
+		else if (form == 2) { b(0x81); b(0xc0 | rn(8) << 3 | rg[rn(6)]); }
+		else { b(0x81); if (rm16) { b(rn(8) << 3 | 6); d16(rn(4096)); } else { b(rn(8) << 3 | 5); d32(0x00500000 + rn(4096)); } }
+		uint32_t imm = cs0 + (uint32_t)(cp - page) + (rn(10) ? 0 : rn(3));
+		if (rm16) memcpy(at, &imm, 2); else memcpy(at, &imm, 4);
+		if (two) d16(rnd()); else d32(rval());
+		b(0x40 + r);
+		b(0xe2); b((uint8_t)(top - (cp + 1)));
+		return;
 	}
 #endif
 	int sub0f = rn(11);
@@ -469,7 +498,6 @@ static int bench16(const char *name, const uint8_t *img, unsigned size)
 	return g_exc >= 0;
 }
 
-static int fzmode;
 static long fz_limit;
 static int fuzz(uint64_t seed, unsigned start, unsigned count, int verbose)
 {

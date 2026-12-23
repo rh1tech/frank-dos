@@ -293,6 +293,14 @@ static void xg_movimm(xj_tr *t, int rd, uint32_t v, int which)
 	xe_movi(&t->b, rd, v);
 }
 
+/* rd (not r2) = d's patched immediate, as it is in the code now */
+static void xg_vol(xj_tr *t, int rd, const xj_insn *d)
+{
+	xe_ldst(&t->b, LS_LDR, R2, R12, XJ_OFF(xj_mem));
+	xe_movi(&t->b, rd, d->vol);
+	xe_ldstr(&t->b, d->immsz == 4 ? LS_LDR : LS_LDRH, rd, R2, rd, 0);
+}
+
 static inline int xg_szi(int size)
 {
 	return size == 8 ? 0 : size == 16 ? 1 : 2;
@@ -575,6 +583,8 @@ static void xg_alu_rm(xj_tr *t, const xj_insn *d, int op, int size, int dst, int
 			xg_save_apsr(t);
 		xg_ld(t, d->seg, size);
 		int rb = srcreg >= 0 ? xg_rr(t, srcreg, size, LR) : -1;
+		if (d->vol)
+			xg_vol(t, rb = LR, d);
 		xg_alu(t, op, size, R0, R0, rb, imm);
 		if (wr)
 			xg_st(t, d->seg, size);
@@ -590,6 +600,8 @@ static void xg_alu_rm(xj_tr *t, const xj_insn *d, int op, int size, int dst, int
 		rb = xg_rr(t, d->rm, size, R1);
 	else if (srcreg >= 0)
 		rb = xg_rr(t, srcreg, size, R1);
+	else if (d->vol)
+		xg_vol(t, rb = R1, d);
 	int ra = xg_rr(t, dreg, size, LR);
 	int rd = size == 32 ? RG(dreg) : R0;
 	xg_alu(t, op, size, rd, ra, rb, imm);
@@ -1484,7 +1496,10 @@ static bool xj_emit_insn(xj_tr *t, const xj_insn *d)
 		xg_wr(t, d->op & 7, 8, R0);
 		return false;
 	case 0xb8 ... 0xbf:
-		if (osz == 32)
+		if (d->vol) {
+			xg_vol(t, R0, d);
+			xg_wr(t, d->op & 7, osz, R0);
+		} else if (osz == 32)
 			xe_movi(b, RG(d->op & 7), d->imm);
 		else {
 			xg_movimm(t, R0, d->imm, 1);

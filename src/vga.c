@@ -42,6 +42,8 @@
 #include <assert.h>
 
 #include "vga.h"
+#include "pico/time.h"
+uint32_t vga_flips, vga_flip_us[32], vga_flip_crc[64];    /* the start address's writes, and when each hundredth was */
 #include "i386.h"
 #include "codeprofile.h"
 #include "pci.h"
@@ -1485,6 +1487,26 @@ void __not_in_flash_func(vga_ioport_write)(VGAState *s, uint32_t addr, uint32_t 
         case 0x0d: /* start address low */
         case 0x12: /* vertical display end */
         default:
+            if (s->cr_index == 0x0c) {      /* (a page flip: ~C flips~) */
+                if (!(vga_flips % 100) && vga_flips / 100 < 32)
+                    vga_flip_us[vga_flips / 100] = time_us_32();
+#ifdef VGA_FLIPCRC      /* (what each 20th flip shows, to compare with the host runner's) */
+#ifndef VGA_FLIPCRC_EACH
+#define VGA_FLIPCRC_EACH 20
+#endif
+                if (vga_flips % VGA_FLIPCRC_EACH == 0) {
+                    const uint8_t *p = (const uint8_t *)s->vga_ram + ((uint32_t)val << 10);
+                    uint32_t h = 2166136261u;
+                    for (unsigned i = 0; i < 64000; i++)
+                        h = (h ^ p[i]) * 16777619u;
+                    vga_flip_crc[vga_flips / VGA_FLIPCRC_EACH % 64] = h;
+#ifndef RP2350_BUILD
+                    printf("flipcrc %u %08x\n", (unsigned)(vga_flips / VGA_FLIPCRC_EACH), h);
+#endif
+                }
+#endif
+                vga_flips++;
+            }
             s->cr[s->cr_index] = val;
             break;
         }

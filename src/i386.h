@@ -165,6 +165,7 @@ struct CPUI386 {
 	uint32_t xj_apsr;                        /* the APSR before a read-modify-write that reads CF */
 	uint8_t xj_wok[256];                     /* xj_mem_stub: real mode's stores to page n (the last: past 1 MB) need no look-up: RAM, no code in n - 1, n */
 	uint32_t xj_tmp;                         /* a value across a memory stub (LES's segment) */
+	uint32_t xj_mem;                         /* phys_mem, for the constants read from the code (xj_vol) */
 };
 
 typedef struct CPUI386 CPUI386;

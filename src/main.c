@@ -995,6 +995,22 @@ static void console_cmd(char *line) {
         if (pc) hle_beep(pc, 880, 500);
         printf("beep\n");
     }
+    else if (!strcmp(line, "flips") || !strcmp(line, "flips0")) {     /* the guest's page flips: frames a second, a hundred at a time (0: then from 0) */
+        extern uint32_t vga_flips, vga_flip_us[32];
+        printf("flips: %lu, fps by hundreds:", (unsigned long)vga_flips);
+        for (unsigned i = 1; i < 32 && 100 * i < vga_flips; i++) {
+            unsigned d = (unsigned)(100000000000ull / (vga_flip_us[i] - vga_flip_us[i - 1] + 1));
+            printf(" %u.%02u", d / 1000, d % 1000 / 10);
+        }
+        printf("\n");
+#ifdef VGA_FLIPCRC
+        extern uint32_t vga_flip_crc[64];
+        for (unsigned i = 0; i < 64 && 20 * i < vga_flips; i++)
+            printf("flipcrc %u %08lx\n", i, (unsigned long)vga_flip_crc[i]);
+#endif
+        if (line[5])
+            vga_flips = 0;
+    }
     else if (!strcmp(line, "vstat")) {         /* the HDMI line IRQ: its longest run since the last vstat */
         extern volatile uint32_t psxv_irq_max_us, psxv_resyncs, psxv_frame_count;
         extern volatile uint32_t psxv_late __attribute__((weak));     /* (HSTX's only) */

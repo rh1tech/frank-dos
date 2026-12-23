@@ -273,3 +273,19 @@ Measured with the host runner built `-DCPU_HOTMAP=1` (src/hotmap.h: every instru
 - **Registers by use:** AX, BX, SP, CX, BP, SI, DX, DI.
 - **Instructions:** MOV 38% (r←m 17%, r←r 12.5%, m←r 7%), PUSH 7%, ADD 7%, POP 5%, XOR, CMP, CALL, Jcc, SHL/RCL/RCR/SHR, LEA, XCHG, RETF, LOOP, ENTER/LEAVE, MUL.
 - **For the code cache:** at 4-5 bytes of Thumb-2 per x86 byte, 90% of the time needs about 30 KB of translated code and 99% about 70 KB.
+
+## The original DOOM 1.9 (2026-12-23)
+
+The registered game, 32-bit under DOS/4GW, `doom -nosound -timedemo demo3`, M2 at 504 MHz. The fps are the guest's page flips over a hundred frames (`~C flips~`).
+
+| | frames 100-200 | 200-300 |
+|---|---|---|
+| jit=2 | 5.37 | |
+| jit=4, no sidecar, before | 7.06 | 7.90 |
+| jit=4, patched constants read at run time, and a sidecar | 20.36 | 23.58 |
+
+The whole demo with the last: 3863 gametics in 6830 realtics, 19.8 fps. The two changes weren't measured apart.
+
+- Doom writes the texture step into the `ADD r, imm32` of its column loop and of its span loop before each column and span. Each write killed the block, and after two the translator left both loops to the interpreter. Such an immediate is now read from the code each time, and a write to it kills nothing (`xj_vol` in xjit.inc).
+- Sidecars take protected-mode blocks too: 12,128 in Doom's, 1718 KB, of which the hottest 9311 fit in frk=1536.
+- Checked: a VGA_FLIPCRC=ON build hashes what each 20th flip shows; 32 of 32 were the host interpreter's frames. `-DFZ_VOL` gives cpubench's fuzzer loops that patch their own immediates: 1000 cases, 0 differ; with the constants frozen, 437 of 600 differ.

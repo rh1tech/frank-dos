@@ -65,6 +65,8 @@ static bool __attribute__((noinline)) xj_l2_pull(CPUI386 *cpu, struct xj_blk *bk
 						 uint16_t mode, uint32_t *bytes)
 {
 	const struct xj_l2rec *r = xj_l2_find(lin, csbase, mode);
+	if (r && xj_nvol && xj_vol_over(lin, r->x86_len) >= 0)
+		return false;           /* (it may have a patched constant as it was) */
 	if (!r || xj_mfree + r->ninsn > XJ_MPOOL || xj_free + r->code_hw > xj_code + XJ_CODE_BYTES / 2)
 		return false;
 	const uint16_t *code = (const uint16_t *)(r + 1), *meta = code + r->code_hw, *fix = meta + r->ninsn;
@@ -97,6 +99,8 @@ static void __attribute__((noinline)) xj_l2_put(CPUI386 *cpu, const struct xj_bl
 {
 	const uint16_t *e = xj_entry(bk);
 	const unsigned hw = xj_free - e;
+	if (xj_nvol && xj_vol_over(bk->lin, bytes) >= 0)
+		return;
 	if (!xj_l2_on || xj_l2_nfix > XJ_L2_FIX || xj_la_n > 2 || hw > 0xffff)
 		return;
 	struct xj_l2rec r = { bk->lin, bk->csbase, { 0, 0 }, { 0, 0 }, bk->mode, bk->ninsn, bk->ehw,

@@ -473,6 +473,7 @@ static bool xj_code_mark(CPUI386 *cpu, uword lin, uword len)
 {
 	if (!xj_ncpages && cpu == xj_cpu)
 		xj_wok_all();           /* (a CPU reset cleared it) */
+	cpu->xj_mem = (uint32_t)(uintptr_t)cpu->phys_mem;
 	for (uword a = lin & ~63u; a < lin + len; a += 64) {
 		uword page = a >> 12;
 		struct xj_cpage *c = xj_cpage_find(page);
@@ -574,12 +575,122 @@ static bool xj_blocks_at(uword lin, uword len, bool kill)
 	return any;
 }
 
+/* ---- constants the program patches ---- */
+
+/* DOS Doom writes the step into the ADD of its column and span loops before
+ * each column and span. An immediate written over exactly is noted here:
+ * blocks made from then on read it from the code each time (xj_insn's vol),
+ * and a write inside it kills nothing. So no live block may have one of
+ * these as a constant: noting one kills the blocks there first, and
+ * translating other code over one forgets it (xj_vol_of). */
+#define XJ_VOL 24u
+static struct { uint32_t lin, n; } xj_vol[XJ_VOL];
+static unsigned xj_nvol;
+
+static bool xj_vol_in(uword lin, uword len)
+{
+	for (unsigned i = 0; i < xj_nvol; i++)
+		if (lin - xj_vol[i].lin < xj_vol[i].n && lin - xj_vol[i].lin + len <= xj_vol[i].n)
+			return true;
+	return false;
+}
+
+/* the first one overlapping [lin, lin + len) (-1: none) */
+static int xj_vol_over(uword lin, uword len)
+{
+	for (unsigned i = 0; i < xj_nvol; i++)
+		if (xj_vol[i].lin < lin + len && lin < xj_vol[i].lin + xj_vol[i].n)
+			return (int)i;
+	return -1;
+}
+
+static void xj_vol_drop(unsigned i)
+{
+	xj_blocks_at(xj_vol[i].lin, xj_vol[i].n, true);
+	xj_nvol--;
+	memmove(&xj_vol[i], &xj_vol[i + 1], (xj_nvol - i) * sizeof xj_vol[0]);
+}
+
+static void xj_vol_add(uword lin, uword n)
+{
+	int i;
+	if (xj_vol_in(lin, n))
+		return;
+	while ((i = xj_vol_over(lin, n)) >= 0)
+		xj_vol_drop(i);
+	if (xj_nvol == XJ_VOL)
+		xj_vol_drop(0);
+	xj_blocks_at(lin, n, true);
+	xj_vol[xj_nvol].lin = lin;
+	xj_vol[xj_nvol++].n = n;
+}
+
+/* d's immediate can be read at run time: the ALU's with a full-size one, MOV r, imm */
+static bool xj_vol_form(const xj_insn *d)
+{
+	return (d->op == 0x81 || (d->op < 0x40 && (d->op & 7) == 5) || (d->op >= 0xb8 && d->op <= 0xbf)) &&
+		d->immsz == d->osz && d->osz >= 2;
+}
+
+/* d, about to be translated at lin, natively or not: its immediate is one of
+ * these (d->vol), or those it overlaps are forgotten */
+static void xj_vol_of(xj_insn *d, uint32_t lin, bool native)
+{
+	int i;
+	while ((i = xj_vol_over(lin, d->len)) >= 0) {
+		if (native && xj_vol_form(d) && xj_vol[i].n == d->immsz && xj_vol[i].lin == lin + d->len - d->immsz) {
+			d->vol = xj_vol[i].lin;
+			return;
+		}
+		xj_vol_drop(i);
+	}
+}
+
+static bool xj_native_ok(const xj_insn *d, uint16_t mode);
+
+/* [lin, lin + len) is exactly such an immediate in a live block */
+static bool xj_vol_hit(uword lin, uword len)
+{
+	if (len != 2 && len != 4)
+		return false;
+	for (uword p = lin >> 12 ? (lin >> 12) - 1 : 0; p <= lin >> 12; p++) {
+		struct xj_cpage *c = xj_cpage_find(p);
+		for (unsigned i = c ? c->head : 0; i; i = xj_pnext[i]) {
+			struct xj_blk *bk = &xj_blks[i];
+			if (bk->mode == XJ_DEAD || !bk->ninsn || lin < bk->lin || lin >= bk->lin + xj_blen[i])
+				continue;
+			uint32_t at = bk->lin;
+			for (int k = 0; k < bk->ninsn && at <= lin; k++) {
+				const unsigned n = xj_meta(bk, k)[1] & XM_LEN;
+				if (lin < at + n) {
+					const uint8_t *q = xj_code_at(xj_cpu, at);
+					xj_insn d;
+					if (!q)
+						break;
+					xj_decode(&d, q, bk->mode & 1);
+					if (d.len == n && xj_vol_form(&d) && d.immsz == len && lin == at + n - len &&
+					    xj_native_ok(&d, bk->mode))
+						return true;
+					break;
+				}
+				at += n;
+			}
+		}
+	}
+	return false;
+}
+
 /* [lin, lin + len) written: the blocks there go; its 64-byte pieces stay
  * marked only where other code is (true: something went) */
 static bool xj_kill_range(uword lin, uword len)
 {
+	if (xj_nvol && xj_vol_in(lin, len))
+		return false;
+	const bool vol = xj_vol_hit(lin, len);
 	if (!xj_blocks_at(lin, len, true))
 		return false;
+	if (vol)
+		xj_vol_add(lin, len);
 	for (uword a = lin & ~63u; a < lin + len; a += 64) {
 		struct xj_cpage *c = xj_cpage_find(a >> 12);
 		if (!c || xj_blocks_at(a, 64, false))
@@ -1392,7 +1503,8 @@ static struct xj_blk *__attribute__((noinline)) xj_translate_blk(CPUI386 *cpu, u
 		unsigned dead = 0;
 		for (unsigned i = xj_hash[xj_hashof(lin)]; i; i = xj_blks[i].hnext)
 			dead += xj_blks[i].lin == lin && xj_blks[i].csbase == csbase && xj_blks[i].mode == XJ_DEAD;
-		if (dead >= XJ_SMC_MAX) {
+		/* (with a patched constant found there it's worth more tries) */
+		if (dead >= XJ_SMC_MAX && (dead >= 4 * XJ_SMC_MAX || xj_vol_over(lin, 128) < 0)) {
 			xj_stat_nosmc++;
 			goto done;
 		}
@@ -1400,6 +1512,14 @@ static struct xj_blk *__attribute__((noinline)) xj_translate_blk(CPUI386 *cpu, u
 #if !XJ_AOT
 	/* the program's sidecar has it: copied, not translated */
 	if (frk_n) {
+		/* (a protected-mode program's code comes after DOS has loaded
+		 * its loader: the pinned blocks go in once it runs) */
+		if ((mode & 5) == 5 && !frk_pm_on && frk_pinned(cpu, lin, csbase, mode)) {
+			frk_pm_on = true;
+			xj_keep_n = 0;
+			xj_flush();
+			return NULL;
+		}
 		struct xj_blk *far = frk_far(cpu, lin, csbase, mode);
 		if (far)
 			return far;
@@ -1437,6 +1557,8 @@ static struct xj_blk *__attribute__((noinline)) xj_translate_blk(CPUI386 *cpu, u
 		if (d->unknown || d->lock || (!code32 && eip + d->len > 0x10000))
 			break;
 		native[n] = xj_native_ok(d, mode);
+		if (xj_nvol)
+			xj_vol_of(d, csbase + eip, native[n]);
 		xj_flags_ud(d, mode, &use[n], &def[n]);
 		if (!native[n]) {
 			use[n] = F_ALL;
@@ -1494,6 +1616,8 @@ static struct xj_blk *__attribute__((noinline)) xj_translate_blk(CPUI386 *cpu, u
 #if XJ_AOT
 		xj_aot_insn(&t, &ins[i], csbase + t.eip, boff, native[i]);
 		boff += ins[i].len;
+		if (ins[i].vol)
+			xj_aot_log(start, FX_VOL, (boff - ins[i].immsz) | (ins[i].immsz == 4 ? 0x800 : 0));
 #endif
 		if (native[i] && i + 1 < n && native[i + 1] && xg_stk_pair(&t, &ins[i], &ins[i + 1], &ended)) {
 			/* (its code is all the first's: xj_where) */

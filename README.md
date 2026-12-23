@@ -67,7 +67,9 @@ build-host/frankdos-host -sd DIR -hda hdd1.img -headless -typeat 8 -type 'mapdri
 
 ## .FRK sidecars: programs translated on the Mac
 
-jit=4 translates a block only after it has run 16 times, and its SRAM code cache flushes when full. A sidecar removes the translation for one program: the host runner runs the program, translates every block it reaches the way the board would, and writes the result to `NAME.FRK`. Copied next to `NAME.EXE` on the card, it is read into PSRAM when DOS loads the program. The hottest blocks, by the host's counts, are copied into the SRAM code cache at once and stay there. The others run from PSRAM, where they lie. On the M2, with their sidecars and without: DOOM813H (real mode) 43.0 and 26.6 fps, Doom 286 27.6 and about 20 fps.
+jit=4 translates a block only after it has run 16 times, and its SRAM code cache flushes when full. A sidecar removes the translation for one program: the host runner runs the program, translates every block it reaches the way the board would, and writes the result to `NAME.FRK`. Copied next to `NAME.EXE` on the card, it is read into PSRAM when DOS loads the program. The hottest blocks, by the host's counts, are copied into the SRAM code cache at once and stay there. The others run from PSRAM, where they lie. On the M2, with their sidecars and without: DOOM813H (real mode) 43.0 and 26.6 fps, Doom 286 27.6 and about 20 fps. The original DOOM 1.9 (32-bit, DOS/4GW, 320x200 at full detail) runs its demo3 at 19.8 fps with its sidecar; the first 200 frames ran at about 5 fps on jit=2.
+
+Protected-mode programs are kept by the linear address their DOS extender loads them at. At another address their blocks aren't used, and the board translates them as it would without a sidecar.
 
 ```
 tools/frk.py DIR 'cd doom286\rd213{42+12}286 -timedemo demo1\r' D213_286.EXE   # writes DIR/DOOM286/D213_286.FRK

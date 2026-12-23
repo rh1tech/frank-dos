@@ -22,6 +22,10 @@
  *                                 FX_BL, FX_BW: a BL / B.W to stub arg
  *                                 FX_MOVW: a MOVW of the relocated word at
  *                                 byte arg of the block's x86 bytes
+ *                                 FX_VOL: no change to the code; the
+ *                                 constant at byte arg & 7ff (2 bytes, 4
+ *                                 with 800) is one the program patches,
+ *                                 read each time (xjit.inc's xj_vol)
  *     rel[nrel]                 bytes of the x86 bytes that start a word
  *                               the DOS loader relocated
  *     bytes[x86_len]            the x86 bytes, as loaded at base_seg
@@ -31,12 +35,17 @@
  * words (rel) and the MOVWs made from them (FX_MOVW) get the difference.
  * A block with a relocated word the translator copied some other way
  * (FB_FIXED) is used at the host's load segment only.
+ *
+ * Protected-mode blocks (a DOS extender's program, and the extender) are
+ * kept by their linear address: the extender loads the program itself, at
+ * the same place each time for the same memory size. Somewhere else, their
+ * bytes aren't found and the board translates as it would without.
  */
 
 #define FRK_MAGIC 0x314b5246u           /* "FRK1" */
 /* (bump with any change to what translated code expects of the runtime:
  * the stubs' order or shape, xj_exit, xj_idata, xj_meta) */
-#define FRK_ABI 1
+#define FRK_ABI 2
 #ifndef XJ_SRC_HASH
 #define XJ_SRC_HASH 0u                  /* (the build's hash of src/xjit: CMake's) */
 #endif
@@ -59,10 +68,11 @@ struct frk_blk {
 	uint8_t mode, ninsn, ehw, flags, nfix, nrel;
 };
 _Static_assert(sizeof(struct frk_hdr) == 40 && sizeof(struct frk_blk) == 24, "xj_frk: the file's layout");
-enum { FX_BL = 1, FX_BW, FX_MOVW };
+enum { FX_BL = 1, FX_BW, FX_MOVW, FX_VOL };
 #define FB_FIXED 0x01                   /* (only at base_seg) */
 #define FB_PIN   0x02                   /* (the store: back in the cache after every flush, frk_prefill) */
 #define FB_FAR   0x04                   /* (the store: it runs from there, xj_far.inc; once: a write that kills it spoils it) */
+#define FB_CSH   4                      /* (bits 4..6: a protected-mode CS base's bits 20..22) */
 #define FB_DEAD  0x80                   /* (the store: its bytes weren't found, or it's malformed) */
 
 /* the stubs a block branches to, by number: xj_init's */
@@ -127,6 +137,7 @@ uint32_t frk_stat_pull, frk_stat_vfail, frk_stat_moved, frk_stat_prefill, frk_st
 uint8_t frk_pin_pct = 85, frk_hot = 2;
 static unsigned frk_npin;               /* (records [0, frk_npin) are pinned; set by the first prefill) */
 static bool frk_pins_known;
+static bool frk_pm_on, frk_early;       /* (its 32-bit code runs; a prefill: protected mode's may not be loaded yet) */
 #if FCORE_ENABLE && !XJ_AOT
 static uint8_t frk_saved_hot;
 #endif
@@ -143,12 +154,14 @@ static inline unsigned frk_hashof(uint32_t lin)
 
 static inline uint32_t frk_csbase(const struct frk_blk *r)
 {
+	if (r->mode & 4)
+		return (uint32_t)r->cs_rel << 4 | (uint32_t)(r->flags >> FB_CSH & 7) << 20;
 	return ((uint32_t)r->cs_rel + frk_psp) << 4;
 }
 
 static struct frk_blk *frk_find(uint32_t lin, uint32_t csbase, uint16_t mode)
 {
-	if (!frk_n || (mode & 4) || (csbase & 15) || (csbase >> 4) < frk_psp)
+	if (!frk_n || (csbase & 15) || (!(mode & 4) && (csbase >> 4) < frk_psp))
 		return NULL;
 	for (unsigned h = frk_hashof(lin);; h = (h + 1) & (frk_hsize - 1)) {
 		uint32_t e = frk_hash[h];
@@ -169,12 +182,38 @@ static inline bool frk_has(uint32_t lin, uint32_t csbase, uint16_t mode)
 /* the block's x86 bytes are in memory at lin as they were on the host */
 static bool frk_verify(CPUI386 *cpu, struct frk_blk *r, uint32_t lin)
 {
-	if (lin + r->x86_len > (uint32_t)cpu->phys_mem_size || in_iomem(lin) || in_iomem(lin + r->x86_len - 1) ||
-	    memcmp(cpu->phys_mem + lin, frk_bytes(r), r->x86_len)) {
+	const uint16_t *fx = (const uint16_t *)(frk_data + r->data + 2u * r->code_hw + 2u * r->ninsn);
+	const uint8_t *x = frk_bytes(r);
+	bool same = lin + r->x86_len <= (uint32_t)cpu->phys_mem_size && !in_iomem(lin) && !in_iomem(lin + r->x86_len - 1);
+	unsigned from = 0, nvol = 0;    /* (the patched constants, in order, aren't compared) */
+	for (unsigned k = 0; same && k < r->nfix; k++)
+		if (fx[2 * k + 1] >> 12 == FX_VOL) {
+			const unsigned b = fx[2 * k + 1] & 0x7ff;
+			same = b >= from && !memcmp(cpu->phys_mem + lin + from, x + from, b - from);
+			from = b + (fx[2 * k + 1] & 0x800 ? 4 : 2);
+			nvol++;
+		}
+	if (!same || memcmp(cpu->phys_mem + lin + from, x + from, r->x86_len - from)) {
+		if (frk_early && (r->mode & 4))
+			return false;
 		r->flags |= FB_DEAD;    /* (rewritten: the translator's from now on) */
 		frk_stat_vfail++;
 		return false;
 	}
+	/* a constant found patched here and not on the host: the translator's */
+	for (unsigned i = 0; i < xj_nvol; i++) {
+		if (xj_vol[i].lin >= lin + r->x86_len || lin >= xj_vol[i].lin + xj_vol[i].n)
+			continue;
+		bool has = false;
+		for (unsigned k = 0; k < r->nfix; k++)
+			has |= fx[2 * k + 1] >> 12 == FX_VOL && lin + (fx[2 * k + 1] & 0x7ff) == xj_vol[i].lin &&
+				(fx[2 * k + 1] & 0x800 ? 4u : 2u) == xj_vol[i].n;
+		if (!has)
+			return false;
+	}
+	for (unsigned k = 0; nvol && k < r->nfix; k++)
+		if (fx[2 * k + 1] >> 12 == FX_VOL)
+			xj_vol_add(lin + (fx[2 * k + 1] & 0x7ff), fx[2 * k + 1] & 0x800 ? 4 : 2);
 	return true;
 }
 
@@ -221,6 +260,13 @@ static int frk_pull(CPUI386 *cpu, struct xj_blk *bk, uint32_t lin, uint32_t csba
 	return 1;
 }
 
+/* the block at lin is a pinned one, and there */
+static bool frk_pinned(CPUI386 *cpu, uint32_t lin, uint32_t csbase, uint16_t mode)
+{
+	struct frk_blk *r = frk_find(lin, csbase, mode);
+	return r && (r->flags & FB_PIN) && frk_verify(cpu, r, lin);
+}
+
 /* the block at lin where it lies in the store (NULL: not there, changed,
  * or it is a pinned one: SRAM's) */
 bool frk_far_on = true;                 /* (~C frkfar 0~: copied into the cache, as before) */
@@ -253,8 +299,11 @@ static bool __attribute__((noinline)) frk_place_blk(CPUI386 *cpu, struct frk_blk
 	*bk = (struct xj_blk){ lin, cb, (uint16_t)(xj_free - xj_code), 0, r->mode, 0, 0,
 			       (uint8_t)((xj_free - xj_code) >> 16) };
 	uint32_t bytes;
-	if (frk_pull(cpu, bk, lin, cb, r->mode, &bytes) <= 0)
-		return !!(r->flags & FB_DEAD) && bk == &xj_blks[xj_nblks];     /* (changed since: skip it) */
+	frk_early = true;
+	const int got = frk_pull(cpu, bk, lin, cb, r->mode, &bytes);
+	frk_early = false;
+	if (got <= 0)
+		return !got && bk == &xj_blks[xj_nblks];        /* (changed since, or not loaded yet: skip it) */
 	if (!xj_code_mark(cpu, lin, bytes)) {
 		xj_flush();
 		return false;
@@ -432,16 +481,17 @@ static void frk_load(uint16_t psp, int kind, uint32_t ident, frk_read_fn rd, voi
 		const uint16_t *fx = (const uint16_t *)(d + 2u * r->code_hw + 2u * r->ninsn);
 		const uint16_t *rel = fx + 2u * r->nfix;
 		uint8_t *bytes = (uint8_t *)(rel + r->nrel);
-		bool ok = r->ninsn && r->ninsn <= XJ_MAXI && r->ehw < r->code_hw && r->x86_len && !(r->mode & 4);
+		bool ok = r->ninsn && r->ninsn <= XJ_MAXI && r->ehw < r->code_hw && r->x86_len && r->mode < 8;
 		for (unsigned j = 0; ok && j < r->nfix; j++) {
 			unsigned hw = fx[2 * j], kind = fx[2 * j + 1] >> 12, arg = fx[2 * j + 1] & 0xfff;
 			ok = hw + 2u <= r->code_hw &&
-				(kind == FX_MOVW ? arg + 2u <= r->x86_len : (kind == FX_BL || kind == FX_BW) && arg < XJ_NSTUBS);
+				(kind == FX_VOL ? (arg & 0x7ff) + (arg & 0x800 ? 4u : 2u) <= r->x86_len :
+				 kind == FX_MOVW ? arg + 2u <= r->x86_len : (kind == FX_BL || kind == FX_BW) && arg < XJ_NSTUBS);
 		}
 		for (unsigned j = 0; ok && j < r->nrel; j++)
 			ok = rel[j] + 2u <= r->x86_len;
 		r->flags &= ~FB_DEAD;
-		if (!ok || (delta && (r->flags & FB_FIXED))) {
+		if (!ok || (delta && (r->flags & FB_FIXED) && !(r->mode & 4))) {
 			r->flags |= FB_DEAD;
 			continue;
 		}
@@ -472,6 +522,7 @@ static void frk_load(uint16_t psp, int kind, uint32_t ident, frk_read_fn rd, voi
 	frk_n = k;
 	frk_stat_moved = moved;
 	frk_pins_known = false;
+	frk_pm_on = false;
 	frk_refill = true;
 	printf("frk: %s: %u of %lu blocks, %lu KB%s\n", frk_name, k, (unsigned long)h.nblk,
 	       (unsigned long)((data + end - frk_store) / 1024), delta ? " (loaded at another segment)" : "");
@@ -918,9 +969,9 @@ static void frk_write(void)
 	for (unsigned i = 1; i < xj_nblks; i++) {
 		const struct xj_blk *bk = &xj_blks[i];
 		const struct xj_aot_info *a = &xj_aot[i];
-		if (!bk->ninsn || bk->mode == XJ_DEAD || (bk->mode & 4) || (a->flags & XA_SKIP) || !a->code_hw ||
-		    (bk->csbase & 15) || (bk->csbase >> 4) < frk_rec.psp ||
-		    (bk->csbase >> 4) >= (uint32_t)frk_rec.psp + frk_rec.paras)
+		if (!bk->ninsn || bk->mode == XJ_DEAD || (a->flags & XA_SKIP) || !a->code_hw || (bk->csbase & 15) ||
+		    (bk->mode & 4 ? bk->csbase >> 23 != 0 : (bk->csbase >> 4) < frk_rec.psp ||
+		     (bk->csbase >> 4) >= (uint32_t)frk_rec.psp + frk_rec.paras))
 			continue;
 		ix[n++] = i;
 		hot += a->runs != 0;
@@ -950,9 +1001,9 @@ static void frk_write(void)
 	for (unsigned k = 0; k < n; k++) {
 		const struct xj_blk *bk = &xj_blks[ix[k]];
 		const struct xj_aot_info *a = &xj_aot[ix[k]];
-		recs[k] = (struct frk_blk){ bk->lin - bk->csbase, a->runs, data, (uint16_t)((bk->csbase >> 4) - frk_rec.psp),
+		recs[k] = (struct frk_blk){ bk->lin - bk->csbase, a->runs, data, (uint16_t)((bk->csbase >> 4) - (bk->mode & 4 ? 0 : frk_rec.psp)),
 					    a->code_hw, a->nbytes, (uint8_t)bk->mode, bk->ninsn, bk->ehw,
-					    (uint8_t)(a->flags & FB_FIXED), (uint8_t)a->nfix, (uint8_t)a->nrel };
+					    (uint8_t)((a->flags & FB_FIXED) | (bk->mode & 4 ? bk->csbase >> 20 << FB_CSH : 0)), (uint8_t)a->nfix, (uint8_t)a->nrel };
 		fixed += (a->flags & FB_FIXED) != 0;
 		data += frk_dsize(&recs[k]);
 	}

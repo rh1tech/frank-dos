@@ -96,6 +96,7 @@ typedef struct {
 	uint32_t imm;
 	uint16_t imm2;
 	uint8_t immsz;          /* bytes of imm */
+	uint32_t vol;           /* (the translator's: imm is read from here at run time, xj_vol; 0: a constant) */
 } xj_insn;
 
 /* code: the bytes (at least 15 readable); code32: CS.D */
