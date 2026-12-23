@@ -833,6 +833,13 @@ static void replay(const char *dir)
 			       (unsigned long)xj_stat_blocks, (unsigned long)xj_stat_flushes, (unsigned long)xj_stat_inval,
 			       (unsigned long)xj_stat_smc, (unsigned long)xj_stat_enter, (unsigned long)xj_stat_link,
 			       (unsigned long)xj_stat_ind, (unsigned long)xj_stat_interp, (unsigned long)xj_stat_slow);
+			{
+				extern uint32_t xj_stat_far, xj_stat_xlink, xj_stat_undone;
+				if (xj_stat_far)
+					printf("  far: %lu blocks, %lu links across, %lu undone\n", (unsigned long)xj_stat_far,
+					       (unsigned long)xj_stat_xlink, (unsigned long)xj_stat_undone);
+				xj_stat_far = xj_stat_xlink = xj_stat_undone = 0;
+			}
 			xj_stat_blocks = xj_stat_flushes = xj_stat_inval = xj_stat_smc = xj_stat_enter = xj_stat_link =
 				xj_stat_ind = xj_stat_interp = xj_stat_slow = 0;
 			{
@@ -1027,6 +1034,13 @@ int main(void)
 			       (unsigned long)xj_stat_blocks, (unsigned long)xj_stat_flushes, (unsigned long)xj_stat_inval,
 			       (unsigned long)xj_stat_smc, (unsigned long)xj_stat_enter, (unsigned long)xj_stat_link,
 			       (unsigned long)xj_stat_ind, (unsigned long)xj_stat_interp, (unsigned long)xj_stat_slow);
+			{
+				extern uint32_t xj_stat_far, xj_stat_xlink, xj_stat_undone;
+				if (xj_stat_far)
+					printf("  far: %lu blocks, %lu links across, %lu undone\n", (unsigned long)xj_stat_far,
+					       (unsigned long)xj_stat_xlink, (unsigned long)xj_stat_undone);
+				xj_stat_far = xj_stat_xlink = xj_stat_undone = 0;
+			}
 			xj_stat_blocks = xj_stat_flushes = xj_stat_inval = xj_stat_smc = xj_stat_enter = xj_stat_link =
 				xj_stat_ind = xj_stat_interp = xj_stat_slow = 0;
 			{

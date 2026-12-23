@@ -22,7 +22,12 @@
 #define GFX_PSRAM_BYTES 0u
 #endif
 /* jit=4's (src/xjit) block table, the same way */
-#define XJ_PSRAM_BYTES (144u * 1024u)
+#define XJ_PSRAM_BYTES (384u * 1024u)
+/* (jit=4: the translated blocks kept past the code cache, xj_l2.inc: a ring
+ * and its table, powers of two) */
+#define XJ_L2_RING (1024u * 1024u)
+#define XJ_L2_TAB  (64u * 1024u)
+void xj_l2_init(void *at, uint32_t ring, uint32_t tab);
 #if XJIT_ENABLE
 void xj_psram_init(void *at);
 #endif

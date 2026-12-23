@@ -133,6 +133,9 @@ u8 *fc_host(CPUI386 *cpu, const struct fc_win *w, uword lin, int n, bool wr)
 static uword FC_FUNC(fc_ld_slow)(CPUI386 *cpu, int seg, uword lin, int n)
 {
 	OptAddr o;
+	uint32_t pv;
+	if (!(cpu->cr0 & CR0_PG) && segcheck(cpu, 1, seg, 0, n) && vga_pl_load(lin, &pv, n))
+		return pv;
 	fc_stat_slow++;
 	if (!segcheck(cpu, 1, seg, 0, n) || !translate_laddr(cpu, &o, 1, lin, n, cpu->cpl))
 		fc_raise();
@@ -142,6 +145,8 @@ static uword FC_FUNC(fc_ld_slow)(CPUI386 *cpu, int seg, uword lin, int n)
 static void FC_FUNC(fc_st_slow)(CPUI386 *cpu, int seg, uword lin, int n, uword v)
 {
 	OptAddr o;
+	if (!(cpu->cr0 & CR0_PG) && segcheck(cpu, 2, seg, 0, n) && vga_pl_store(lin, v, n))
+		return;
 	fc_stat_slow++;
 	if (!segcheck(cpu, 2, seg, 0, n) || !translate_laddr(cpu, &o, 2, lin, n, cpu->cpl))
 		fc_raise();

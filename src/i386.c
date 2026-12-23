@@ -684,6 +684,86 @@ static inline void tlb_tag_identity(CPUI386 *cpu, uword laddr)
 #endif
 }
 
+/* A0000h-AFFFFh while the VGA maps it linearly (chain 4, all four planes:
+ * mode 13h, the 256-colour VBE modes): each page's host address, 0 for a
+ * page the VGA's own code must see. vga.c sets them (vga_win_update). A
+ * tagged page is read and written like plain memory by every engine; load8
+ * and store8 & co., which take the address alone, still find the VGA. */
+static uint8_t *vga_win_page[16];
+static struct tlb_entry *vga_win_tlb;
+
+void cpui386_vga_window(uint8_t *const page[16])
+{
+	for (unsigned i = 0; i < 16; i++) {
+		vga_win_page[i] = page ? page[i] : NULL;
+		if (!vga_win_tlb)
+			continue;
+		struct tlb_entry *ent = &vga_win_tlb[(0xa0 + i) % tlb_size];
+		if (ent->lpgno == 0xa0 + i)
+			ent->lpgno = ent->rtag = ent->wtag = -1;
+	}
+}
+
+/* The planar VGA (Mode X, the 16-colour modes) in its common states, for
+ * the JIT's and fcore's slow ways: a store that is a masked write of the
+ * byte (write mode 0, no rotate, no set/reset, no function, bit mask FFh)
+ * or of the latch (write mode 1), a load in read mode 0. vga.c keeps it as
+ * the registers change; mem NULL: the VGA's own code does it all. off: from
+ * A0000h, off + size <= 64 KB (VRAM: 4 bytes an offset). */
+struct cpui386_planar cpui386_planar;
+
+static inline __attribute__((always_inline)) uint32_t *vga_pl_at(uword off)
+{
+	return (uint32_t *)(off * 4 < cpui386_planar.lo_bytes ? cpui386_planar.mem + off * 4 :
+			    cpui386_planar.mem_hi + (off * 4 - cpui386_planar.lo_bytes));
+}
+
+static inline __attribute__((always_inline)) bool vga_pl_store(uword lin, uint32_t v, int n)
+{
+	uword off = lin - 0xa0000u;
+	const struct cpui386_planar *q = &cpui386_planar;
+	if (off > 0x10000u - 4 || !q->st)
+		return false;
+	const uint32_t m = q->wmask;
+	do {
+		uint32_t *d = vga_pl_at(off++);
+		uint32_t x = q->st == 1 ? (v & 0xff) * 0x01010101u : *q->latch;
+		*d = (*d & ~m) | (x & m);
+		v >>= 8;
+	} while (--n);
+	return true;
+}
+
+static inline __attribute__((always_inline)) bool vga_pl_load(uword lin, uint32_t *v, int n)
+{
+	uword off = lin - 0xa0000u;
+	const struct cpui386_planar *q = &cpui386_planar;
+	if (off > 0x10000u - 4 || !q->ld)
+		return false;
+	uint32_t r = 0;
+	for (int i = 0; i < n; i++) {
+		uint32_t x = *vga_pl_at(off + i);
+		*q->latch = x;
+		r |= (x >> q->rshift & 0xff) << (8 * i);
+	}
+	*v = r;
+	return true;
+}
+
+static inline void tlb_tag_vga(CPUI386 *cpu, uword laddr)
+{
+	uint8_t *host = vga_win_page[laddr >> 12 & 15];
+	if (!host)
+		return;
+	uword lpgno = laddr >> 12;
+	struct tlb_entry *ent = &cpu->tlb.tab[lpgno % tlb_size];
+	ent->lpgno = lpgno;
+	ent->xaddr = 0;
+	ent->hbase = (uintptr_t)host - (laddr & ~0xfffu);
+	ent->rtag = lpgno;
+	ent->wtag = lpgno;
+}
+
 static int pte_lookup[2][4][2][2] = { //[wp != 0][(pte >> 1) & 3][cpl > 0][rwm > 1]
 	{ // wp == 0
 		{ {0, 0}, {1, 1} }, // s,r
@@ -798,6 +878,8 @@ static IRAM_ATTR_X1 bool translate_laddr(CPUI386 *cpu, OptAddr *res, int rwm, uw
 #endif
 		if (res->res == ADDR_OK1)
 			tlb_tag_identity(cpu, laddr);
+		else if (laddr - 0xa0000u < 0x10000u)
+			tlb_tag_vga(cpu, laddr);
 	}
 	return true;
 }
@@ -5602,6 +5684,7 @@ CPUI386 *cpui386_new(int gen, char *phys_mem, long phys_mem_size, CPU_CB **cb)
 #else
 	cpu->tlb.tab = cpu_port_fast_malloc(sizeof(struct tlb_entry) * tlb_size);
 #endif
+	vga_win_tlb = cpu->tlb.tab;
 
 	cpu->phys_mem = (u8 *) phys_mem;
 	cpu->phys_mem_size = phys_mem_size;

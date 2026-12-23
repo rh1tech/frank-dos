@@ -42,6 +42,7 @@
 #include <assert.h>
 
 #include "vga.h"
+#include "i386.h"
 #include "codeprofile.h"
 #include "pci.h"
 
@@ -1326,6 +1327,48 @@ done:
     return val;
 }
 
+/* The CPU's window while it is plain memory: chain 4 with all planes
+ * written, at A0000h. Its bank, or ~0 when it isn't (cpui386_vga_window:
+ * the CPU then reads and writes the VGA's memory without coming here). */
+static inline __attribute__((always_inline)) uint32_t vga_win_key(const VGAState *s)
+{
+    if (!(s->sr[4] & 8) || (s->sr[2] & 15) != 15 || (s->gr[6] >> 2 & 3) > 1)
+        return ~0u;
+    return (s->gr[6] >> 2 & 3) == 1 ? s->bank_offset : 0;
+}
+static uint32_t vga_win_now = ~0u;
+static const uint32_t mask16[16];
+
+static void __attribute__((noinline)) vga_win_update(VGAState *s)
+{
+    uint8_t *page[16];
+    const uint32_t key = vga_win_now = vga_win_key(s);
+    for (uint32_t i = 0; i < 16; i++) {
+        const uint32_t off = key + (i << 12);
+        page[i] = key != ~0u && off + 4096 <= (uint32_t)s->vga_ram_size && VRAM_ONE_PIECE(off, 4096u) ?
+            (uint8_t *)VRAM(s, off) : NULL;
+    }
+    cpui386_vga_window(page);
+}
+/* the planar modes' state for cpui386_planar (short, and in SRAM: Mode X
+ * programs set the map mask for every column) */
+static void __not_in_flash_func(vga_planar_update)(VGAState *s)
+{
+    struct cpui386_planar *q = &cpui386_planar;
+    const unsigned gr5 = s->gr[5];
+    q->st = q->ld = 0;
+    if ((s->sr[4] & 8) || (gr5 & 0x10) || (s->gr[6] >> 2 & 3) > 1 || s->bank_offset || !q->mem)
+        return;
+    q->wmask = mask16[s->sr[2] & 15];
+    q->rshift = (s->gr[4] & 3) * 8;
+    q->ld = !(gr5 & 8);
+    if ((gr5 & 3) == 1)
+        q->st = 2;
+    else if (!(gr5 & 3) && !s->gr[3] && !s->gr[1] && s->gr[8] == 0xff)
+        q->st = 1;
+}
+#define VGA_WIN_CHECK(s) do { if (vga_win_key(s) != vga_win_now) vga_win_update(s); vga_planar_update(s); } while (0)
+
 void __not_in_flash_func(vga_ioport_write)(VGAState *s, uint32_t addr, uint32_t val)
 {
     int index;
@@ -1387,6 +1430,7 @@ void __not_in_flash_func(vga_ioport_write)(VGAState *s, uint32_t addr, uint32_t 
         printf("vga: write SR%x = 0x%02x\n", s->sr_index, val);
 #endif
         s->sr[s->sr_index] = val & sr_mask[s->sr_index];
+        VGA_WIN_CHECK(s);
         break;
     case 0x3c7:
         s->dac_read_index = val;
@@ -1415,6 +1459,7 @@ void __not_in_flash_func(vga_ioport_write)(VGAState *s, uint32_t addr, uint32_t 
         printf("vga: write GR%x = 0x%02x\n", s->gr_index, val);
 #endif
         s->gr[s->gr_index] = val & gr_mask[s->gr_index];
+        VGA_WIN_CHECK(s);
         break;
     case 0x3b4:
     case 0x3d4:
@@ -1543,8 +1588,9 @@ void vbe_write(VGAState *s, uint32_t offset, uint32_t val)
             s->vbe_regs[s->vbe_index] = val;
             vbe_fixup_regs(s);
             vbe_update_vgaregs(s);
-            /* clear the screen */
-            if (!(val & VBE_DISPI_NOCLEARMEM)) {
+            /* clear the screen (turning VBE on only, as murm386 does since
+             * 2026-12: going back to a VGA mode is the BIOS's to clear) */
+            if ((val & VBE_DISPI_ENABLED) && !(val & VBE_DISPI_NOCLEARMEM)) {
                 /* bounded: a mode larger than the VRAM (640x480x8 is
                  * 300 KB of 256) would clear what follows it */
                 uint32_t n = (uint32_t)s->vbe_regs[VBE_DISPI_INDEX_YRES] * s->vbe_line_offset;
@@ -1575,6 +1621,7 @@ void vbe_write(VGAState *s, uint32_t offset, uint32_t val)
             s->bank_offset = (val << 16);
             break;
         }
+        VGA_WIN_CHECK(s);
     }
 }
 
@@ -2077,7 +2124,17 @@ VGAState *vga_init(char *vga_ram, int vga_ram_size,
     s->vbe_regs[VBE_DISPI_INDEX_ID] = VBE_DISPI_ID5;
     s->vbe_regs[VBE_DISPI_INDEX_VIDEO_MEMORY_64K] = s->vga_ram_size >> 16;
 
+    cpui386_planar.latch = &s->latch;
+#if GFX_SPLIT
+    cpui386_planar.mem = gfx_buffer;
+    cpui386_planar.mem_hi = gfx_hi;
+    cpui386_planar.lo_bytes = GFX_LO_BYTES;
+#else
+    cpui386_planar.mem = cpui386_planar.mem_hi = s->vga_ram;
+    cpui386_planar.lo_bytes = ~0u;
+#endif
     vga_initmode(s);
+    VGA_WIN_CHECK(s);
     return s;
 }
 

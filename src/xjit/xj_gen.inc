@@ -68,7 +68,8 @@ static bool xj_native_group_off(const xj_insn *d)
 		return m & XO_STACK;
 	case 0xe8: case 0xc2: case 0xc3:
 		return m & XO_CALL;
-	case 0xc0: case 0xc1: case 0xd0: case 0xd1:
+	case 0xc0: case 0xc1: case 0xd0: case 0xd1: case 0xd2: case 0xd3:
+	case 0x1a4: case 0x1a5: case 0x1ac: case 0x1ad:
 		return m & XO_SHIFT;
 	case 0x1af: case 0x69: case 0x6b:
 		return m & XO_MUL;
@@ -154,8 +155,16 @@ static bool xj_native_ok(const xj_insn *d, uint16_t mode)
 		case 2: case 3:
 			return c == 1;
 		}
-		return false;
+		return c != 0;          /* ROL, ROR (CF or OF read: cpu_exec1's, xg_shift_dead) */
 	}
+	case 0xd2: case 0xd3:           /* by CL (a flag read after it: cpu_exec1's) */
+		return d->reg != 2 && d->reg != 3;
+	case 0x1a4: case 0x1ac: {       /* SHLD SHRD by an immediate (as above) */
+		int c = d->imm & 0x1f;
+		return c != 0 && c < d->osz * 8;
+	}
+	case 0x1a5: case 0x1ad:         /* by CL */
+		return d->osz == 4;
 	case 0x190 ... 0x19f:
 		return (d->op & 15) != 0xa && (d->op & 15) != 0xb;
 	case 0x70 ... 0x7f: case 0x180 ... 0x18f:
@@ -217,8 +226,13 @@ static void xj_flags_ud(const xj_insn *d, uint16_t mode, uint8_t *use, uint8_t *
 		if (d->reg == 2 || d->reg == 3) {
 			*use = F_CF;
 			*def = F_CF | F_OF;
-		} else
+	} else if (d->reg < 2)
+			*def = F_CF | F_OF;
+		else
 			*def = F_ALL;
+		return;
+	case 0x1a4: case 0x1ac:
+		*def = F_ALL;
 		return;
 	case 0x70 ... 0x7f: case 0x180 ... 0x18f: case 0x190 ... 0x19f:
 		*use = xj_cc_use[d->op & 15];
@@ -825,8 +839,100 @@ static void xg_shift_core(xj_tr *t, int kind, int size, int c, int rd, int ra)
 	}
 }
 
+/* rd = ra shifted or rotated (kind) by an immediate (c) or by CL (c < 0);
+ * no flags: nothing after it reads them (r2, r3) */
+static void xg_shift_dead(xj_tr *t, int kind, int size, int c, int rd, int ra)
+{
+	xj_buf *b = &t->b;
+	int v = ra, type = kind == 5 ? SH_LSR : kind == 7 ? SH_ASR : kind < 2 ? SH_ROR : SH_LSL;
+	if (size < 32 && kind != 4 && kind != 6) {
+		v = R2;
+		if (kind == 7)
+			(size == 8 ? xe_sxtb : xe_sxth)(b, R2, ra);
+		else
+			(size == 8 ? xe_uxtb : xe_uxth)(b, R2, ra);
+		if (kind < 2) {         /* (the operand over all 32 bits: a 32-bit rotate's low part) */
+			if (size == 8)
+				xe_dpr(b, DP_ORR, false, R2, R2, R2, SH_LSL, 8);
+			xe_dpr(b, DP_ORR, false, R2, R2, R2, SH_LSL, 16);
+		}
+	}
+	if (c >= 0) {                   /* (ROL, ROR) */
+		c = (kind ? c : 32 - c) & 31;
+		if (c)
+			xe_shi(b, false, rd, v, type, c);
+		else if (rd != v)
+			xe_mov(b, rd, v);
+		return;
+	}
+	xe_ubfx(b, R3, RG(XR_CX), 0, 5);
+	if (kind == 0)
+		xe_dpi(b, DP_RSB, false, R3, R3, 32);
+	xe_shr(b, false, rd, v, type, R3);
+}
+
+/* SHLD, SHRD without flags: rd = ra with ry's bits shifted in */
+static void xg_shd_dead(xj_tr *t, bool right, int size, int c, int rd, int ra, int ry)
+{
+	xj_buf *b = &t->b;
+	const int in = right ? SH_LSL : SH_LSR, sh = right ? SH_LSR : SH_LSL;
+	if (c < 0) {                    /* (by CL, 32 bits: by 0 the shift by 32 gives 0) */
+		xe_ubfx(b, R3, RG(XR_CX), 0, 5);
+		xe_dpi(b, DP_RSB, false, R2, R3, 32);
+		xe_shr(b, false, R2, ry, in, R2);
+		xe_shr(b, false, R3, ra, sh, R3);
+		xe_dpr(b, DP_ORR, false, rd, R2, R3, SH_LSL, 0);
+	} else if (size == 32) {
+		xe_shi(b, false, R2, ry, in, 32 - c);
+		xe_dpr(b, DP_ORR, false, rd, R2, ra, sh, c);
+	} else {
+		xe_uxth(b, R2, right ? ra : ry);
+		if (right) {
+			xe_shi(b, false, R2, R2, SH_LSR, c);
+			xe_dpr(b, DP_ORR, false, rd, R2, ry, SH_LSL, 16 - c);
+		} else {
+			xe_shi(b, false, R2, R2, SH_LSR, 16 - c);
+			xe_dpr(b, DP_ORR, false, rd, R2, ra, SH_LSL, c);
+		}
+	}
+}
+
+/* the shifts translated only without flags (by CL, ROL, ROR, SHLD, SHRD) */
+static void xg_shift2(xj_tr *t, const xj_insn *d, int size)
+{
+	const bool two = d->op >= 0x100, rot = !two && d->reg < 2;
+	if (t->live & (rot ? F_CF | F_OF : F_ALL)) {
+		xj_emit_interp(t, d);
+		return;
+	}
+	const bool cl = d->op == 0xd2 || d->op == 0xd3 || d->op == 0x1a5 || d->op == 0x1ad;
+	const int c = cl ? -1 : two ? (int)(d->imm & 0x1f) : xj_shcount(d);
+	int ra = R0, rd = R0;
+	if (d->mem) {
+		xg_eam(t, d, R0);
+		xe_mov(&t->b, R1, R0);
+		xg_ld(t, d->seg, size);
+	} else {
+		ra = xg_rr(t, d->rm, size, R0);
+		if (size == 32)
+			rd = RG(d->rm);
+	}
+	if (two)
+		xg_shd_dead(t, d->op >= 0x1ac, size, c, rd, ra, RG(d->reg));
+	else
+		xg_shift_dead(t, d->reg, size, c, rd, ra);
+	if (d->mem)
+		xg_st(t, d->seg, size);
+	else if (size < 32)
+		xg_wr(t, d->rm, size, R0);
+}
+
 static void xg_shift(xj_tr *t, const xj_insn *d, int size)
 {
+	if (d->reg < 2) {
+		xg_shift2(t, d, size);
+		return;
+	}
 	int c = xj_shcount(d), kind = d->reg;
 	if (c == 0)
 		return;         /* (a register by 0: nothing, not even the flags) */
@@ -1336,6 +1442,12 @@ static bool xj_emit_insn(xj_tr *t, const xj_insn *d)
 		xg_st(t, d->seg, size);
 		return false;
 	}
+	case 0xd2: case 0xd3:
+		xg_shift2(t, d, d->op & 1 ? osz : 8);
+		return false;
+	case 0x1a4: case 0x1a5: case 0x1ac: case 0x1ad:
+		xg_shift2(t, d, osz);
+		return false;
 	case 0x8c:              /* MOV Ew, Sw */
 		xe_ldst(b, LS_LDR, R0, R12, XJ_OFF(seg[d->reg].sel));
 		if (d->mem) {

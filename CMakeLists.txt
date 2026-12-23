@@ -1,13 +1,13 @@
 # FRANK DOS — native DOS for the FRANK RP2350 boards, on frank-sdk
 #
-# ./build.sh BOARD   (M2, M1, PC, Z0, NA, NB; see frank-sdk/docs/boards)
+# ./build.sh BOARD   (M2, M1, OP, Z0, NA, NB; see frank-sdk/docs/boards)
 #
 # Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
 # SPDX-License-Identifier: MIT
 cmake_minimum_required(VERSION 3.19)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-set(FRANK_BOARD "M2" CACHE STRING "Board: M2, M1, PC, Z0, NA, NB")
+set(FRANK_BOARD "M2" CACHE STRING "Board: M2, M1, OP, Z0, NA, NB")
 if(NOT FRANK_SDK)
     set(FRANK_SDK ${CMAKE_CURRENT_LIST_DIR}/frank-sdk)
 endif()
@@ -53,14 +53,17 @@ set(AUTOTYPE "" CACHE STRING "Keys to type into the guest after boot")
 # (the same boot heap everywhere: PIO HDMI takes 6 KB more SRAM than HSTX, its
 # 4 KB stack and 2 KB of tables out of the scratch banks; a USB host on
 # PIO-USB, Z0's keyboard, 20 KB)
-set(XJ_CODE_BYTES_DEFAULT 136192)
+set(XJ_CODE_BYTES_DEFAULT 129024)
 if(FRANK_HDMI_BACKEND STREQUAL "pio")
     math(EXPR XJ_CODE_BYTES_DEFAULT "${XJ_CODE_BYTES_DEFAULT} - 6144")
 endif()
 if(NOT FRANK_USB_HOST STREQUAL "none")
     math(EXPR XJ_CODE_BYTES_DEFAULT "${XJ_CODE_BYTES_DEFAULT} - 20480")
 endif()
-set(XJ_CODE_BYTES ${XJ_CODE_BYTES_DEFAULT} CACHE STRING "jit=4: the code cache's bytes (what the overlay's SRAM leaves; the boot needs 34 KB of heap: 5 KB left with this)")
+if(FRANK_BOARD MATCHES "^N[AB]$")        # (the SD card on SDIO: 2 KB more; and the heap's slack)
+    math(EXPR XJ_CODE_BYTES_DEFAULT "${XJ_CODE_BYTES_DEFAULT} - 4096")
+endif()
+set(XJ_CODE_BYTES ${XJ_CODE_BYTES_DEFAULT} CACHE STRING "jit=4: the code cache's bytes (what the overlay's SRAM leaves; the boot needs 34 KB of heap: 3 KB left with this)")
 set(XJ_IND 512 CACHE STRING "jit=4: the indirect jumps' table, entries (16 bytes each, from the same SRAM)")
 set(XJ_DIAG_DEFS "" CACHE STRING "jit=4: extra definitions for diagnostic builds")
 option(GFX_SPLIT "the VGA memory's top in PSRAM, under the native arena" ON)

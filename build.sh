@@ -1,6 +1,6 @@
 #!/bin/bash
 # FRANK DOS — build for one board: ./build.sh [BOARD] [-clean] [-uart] [-pio] [-- CMAKE_ARGS...]
-#   BOARD: M2 (default), M1, PC, Z0, NA, NB
+#   BOARD: M2 (default), M1, OP (Olimex PICO-PC), Z0, NA, NB
 #   -uart: the console on the UART, the native USB port a host (USB keyboards), in build-<board>-uart
 #   -pio:  HDMI through PIO instead of HSTX, in build-<board>-pio
 #   anything after --: more cmake arguments (-DPC_SAMPLE=ON, -DXJ_CODE_BYTES=..., ...)
@@ -23,12 +23,14 @@ while [ $# -gt 0 ]; do
 done
 [ "$BOARD" = NX ] && BOARD=NA       # (FRANK Next rev A was NX)
 [ "$BOARD" = Z2 ] && BOARD=Z0       # (the Waveshare RP2350-PiZero was Z2)
+[ "$BOARD" = PC ] && BOARD=OP       # (the Olimex PICO-PC was PC)
 B=build-$(echo "$BOARD" | tr A-Z a-z)
 [ "$CONSOLE" = "-DFRANK_CONSOLE=uart" ] && B="$B-uart"
 [ "$HDMI" = "-DFRANK_HDMI_BACKEND=pio" ] && B="$B-pio"
 [ $CLEAN = 1 ] && rm -rf "$B"
 : "${PICO_SDK_PATH:=$HOME/pico/pico-sdk}"
-cmake -S . -B "$B" -G Ninja -DFRANK_BOARD="$BOARD" -DPICO_SDK_PATH="$PICO_SDK_PATH" $CONSOLE $HDMI \
+# (-U: the code cache's size is CMakeLists.txt's, not what an older build here had)
+cmake -S . -B "$B" -G Ninja -UXJ_CODE_BYTES -DFRANK_BOARD="$BOARD" -DPICO_SDK_PATH="$PICO_SDK_PATH" $CONSOLE $HDMI \
     ${FRANK_SDK:+-DFRANK_SDK=$FRANK_SDK} "${EXTRA[@]}"
 cmake --build "$B"
 ls -1 "$B"/*.uf2

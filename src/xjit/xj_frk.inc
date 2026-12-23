@@ -62,6 +62,7 @@ _Static_assert(sizeof(struct frk_hdr) == 40 && sizeof(struct frk_blk) == 24, "xj
 enum { FX_BL = 1, FX_BW, FX_MOVW };
 #define FB_FIXED 0x01                   /* (only at base_seg) */
 #define FB_PIN   0x02                   /* (the store: back in the cache after every flush, frk_prefill) */
+#define FB_FAR   0x04                   /* (the store: it runs from there, xj_far.inc; once: a write that kills it spoils it) */
 #define FB_DEAD  0x80                   /* (the store: its bytes weren't found, or it's malformed) */
 
 /* the stubs a block branches to, by number: xj_init's */
@@ -112,11 +113,9 @@ static struct frk_blk *frk_blk;
 static uint8_t *frk_data;
 static uint32_t *frk_hash;              /* (block + 1, 0: free) */
 static char frk_name[13];
-/* (after the hash: the kept blocks' link log, the last blocks the store
- * didn't have) */
-#define FRK_KEEP_LOG 2048u
+/* (after the hash: the last blocks the store didn't have) */
 #define FRK_MISS 16u
-#define FRK_TAIL (8u * FRK_KEEP_LOG + 8u * FRK_MISS)
+#define FRK_TAIL (8u * FRK_MISS)
 static uint32_t *frk_miss;
 static unsigned frk_nmiss;
 uint32_t frk_stat_fresh;
@@ -125,7 +124,7 @@ uint32_t frk_stat_pull, frk_stat_vfail, frk_stat_moved, frk_stat_prefill, frk_st
  * (~C frkpin N~); fcore's heat with a sidecar (~C frkhot N~): code already
  * in the cache is entered after that many runs, code not in it still waits
  * for XJ_HOT (frk_hot_enough) */
-uint8_t frk_pin_pct = 50, frk_hot = 2;
+uint8_t frk_pin_pct = 85, frk_hot = 2;
 static unsigned frk_npin;               /* (records [0, frk_npin) are pinned; set by the first prefill) */
 static bool frk_pins_known;
 #if FCORE_ENABLE && !XJ_AOT
@@ -222,6 +221,28 @@ static int frk_pull(CPUI386 *cpu, struct xj_blk *bk, uint32_t lin, uint32_t csba
 	return 1;
 }
 
+/* the block at lin where it lies in the store (NULL: not there, changed,
+ * or it is a pinned one: SRAM's) */
+bool frk_far_on = true;                 /* (~C frkfar 0~: copied into the cache, as before) */
+uint8_t frk_far_hot = 4;                /* (runs before a block is run from there: cold code is fcore's) */
+static struct xj_blk *__attribute__((noinline)) frk_far(CPUI386 *cpu, uint32_t lin, uint32_t csbase, uint16_t mode)
+{
+	struct frk_blk *r = frk_far_on ? frk_find(lin, csbase, mode) : NULL;
+	if (!r || (r->flags & (FB_PIN | FB_FAR)) || (unsigned)(r - frk_blk) >= xj_far_n || !frk_verify(cpu, r, lin))
+		return NULL;
+	const unsigned k = r - frk_blk;
+	uint16_t *at = (uint16_t *)(frk_data + r->data);
+	const uint16_t *fx = at + r->code_hw + r->ninsn;
+	for (unsigned i = 0; i < r->nfix; i++) {
+		unsigned kind = fx[2 * i + 1] >> 12, arg = fx[2 * i + 1] & 0xfff;
+		if (kind == FX_BL || kind == FX_BW)
+			xe_bw_at(at + fx[2 * i], xj_veneer(arg), kind == FX_BL);
+	}
+	XJ_SYNC();
+	r->flags |= FB_FAR;
+	return xj_far_add(cpu, k, lin, csbase, mode, r->ninsn, r->ehw, r->x86_len) ? &xj_blks[XJ_BLKS + k] : NULL;
+}
+
 /* record r into the cache as a block, as xj_translate_blk's end does
  * (false: it can't be, or the cache went) */
 static bool __attribute__((noinline)) frk_place_blk(CPUI386 *cpu, struct frk_blk *r, uint32_t lin, uint32_t cb)
@@ -295,12 +316,11 @@ static void frk_prefill(CPUI386 *cpu)
 		frk_npin = 0;
 		frk_refill = false;
 		xj_keep_n = 0;
-	} else if (fresh && xj_keep_log) {
+	} else if (fresh) {
 		xj_keep_n = xj_nblks;
 		xj_keep_free = xj_free;
 		xj_keep_mfree = xj_mfree;
-		xj_keep_nlog = 0;
-		xj_keep_lost = false;
+		xj_nundo = 0;
 	}
 }
 #endif
@@ -308,11 +328,15 @@ static void frk_prefill(CPUI386 *cpu)
 /* code not in the cache is made once it has run XJ_HOT times: with a
  * sidecar fcore's own count is frk_hot (so the pinned blocks are entered
  * soon), this counts the rest (xj_heat, by the address's hash) */
+#if !XJ_AOT
+struct xj_l2rec;
+static const struct xj_l2rec *xj_l2_find(uint32_t lin, uint32_t csbase, uint16_t mode);
+#endif
 static bool frk_hot_enough(uint32_t lin, uint32_t csbase, uint16_t mode)
 {
 #if FCORE_ENABLE && !XJ_AOT
-	if (!frk_n || !fc_hot_runs || fc_hot_runs >= XJ_HOT)
-		return true;
+	if (!fc_hot_runs || fc_hot_runs >= XJ_HOT || xj_l2_find(lin, csbase, mode))
+		return true;            /* (in the store past the cache: hot before) */
 	struct xj_heat *h = &xj_heat[xj_hashof(lin) & (XJ_HEAT - 1)];
 	uint16_t tag = (lin ^ lin >> 16 ^ csbase >> 4 ^ mode << 13) & 0xffff;
 	if (h->tag != tag) {
@@ -320,7 +344,13 @@ static bool frk_hot_enough(uint32_t lin, uint32_t csbase, uint16_t mode)
 		h->runs = 1;
 		return false;
 	}
-	if ((unsigned)++h->runs * fc_hot_runs < XJ_HOT)
+	unsigned need = XJ_HOT;
+	if (frk_n && frk_far_on) {
+		const struct frk_blk *r = frk_find(lin, csbase, mode);
+		if (r && !(r->flags & (FB_PIN | FB_FAR)))
+			need = frk_far_hot;
+	}
+	if ((unsigned)++h->runs * fc_hot_runs < need)
 		return false;
 	h->runs = 0;
 	return true;
@@ -389,9 +419,7 @@ static void frk_load(uint16_t psp, int kind, uint32_t ident, frk_read_fn rd, voi
 	frk_hsize = frk_hsize_for(k);
 	frk_hash = (uint32_t *)(data + end);
 	memset(frk_hash, 0, 4u * frk_hsize);
-	xj_keep_log = frk_hash + frk_hsize;
-	xj_keep_cap = FRK_KEEP_LOG;
-	frk_miss = (uint32_t *)(xj_keep_log + 2 * FRK_KEEP_LOG);
+	frk_miss = frk_hash + frk_hsize;
 	memset(frk_miss, 0, 8 * FRK_MISS);
 	frk_nmiss = 0;
 	xj_keep_n = 0;
@@ -436,6 +464,11 @@ static void frk_load(uint16_t psp, int kind, uint32_t ident, frk_read_fn rd, voi
 			hh = (hh + 1) & (frk_hsize - 1);
 		frk_hash[hh] = i + 1;
 	}
+#if !XJ_AOT
+	xj_far_n = k < XJ_FAR_BLKS ? k : XJ_FAR_BLKS;
+	for (unsigned i = 0; i < xj_far_n; i++)
+		xj_far_decl(i, (const uint16_t *)(data + recs[i].data), recs[i].code_hw);
+#endif
 	frk_n = k;
 	frk_stat_moved = moved;
 	frk_pins_known = false;
@@ -467,6 +500,10 @@ void frk_print(void)
 	       (unsigned long)(frk_stat_pinhw * 2 / 1024), frk_pin_pct, (unsigned long)frk_stat_prefill, frk_hot,
 	       (unsigned long)xj_stat_kflush, (unsigned long)frk_stat_fresh, (unsigned long)xj_stat_hot[0],
 	       (unsigned long)xj_stat_hot[1], (unsigned long)xj_stat_hot[2]);
+#if !XJ_AOT
+	printf("frk: %lu blocks run from PSRAM (%s, after %u runs); %u links into the cache noted, %lu not made\n",
+	       (unsigned long)xj_stat_far, frk_far_on ? "on" : "off", frk_far_hot, xj_nundo, (unsigned long)xj_stat_lfull);
+#endif
 	for (unsigned i = 0; frk_miss && i < FRK_MISS; i++)
 		if (frk_miss[2 * i + 1])
 			printf("frk: not in it: %04lx:%04lx (PSP %04x)\n", (unsigned long)(frk_miss[2 * i + 1] >> 4),
@@ -478,8 +515,9 @@ void frk_print(void)
 
 void frk_init(void *store, uint32_t bytes)
 {
-	frk_store = store;
-	frk_size = bytes;
+	xj_far_init(store, bytes);              /* (the blocks not pinned run from the store) */
+	frk_store = (uint8_t *)store + XJ_FAR_VENEERS;
+	frk_size = bytes - XJ_FAR_VENEERS;
 	frk_n = 0;
 }
 
@@ -498,7 +536,7 @@ void frk_attach(uint16_t psp, uint16_t paras, int kind, uint32_t ident, const ch
 	if (!rd)
 		return;         /* (none: a parent's stays; its blocks are checked anyway) */
 	frk_set_name(name);
-	xj_keep_n = 0;
+	xj_drop();              /* (the last one's blocks, before the store is written over) */
 #if FCORE_ENABLE
 	if (frk_n && frk_hot)
 		fc_hot_runs = frk_saved_hot;
@@ -516,7 +554,7 @@ void frk_exit(uint16_t psp)
 {
 	if (frk_n && psp == frk_psp) {
 		frk_n = 0;
-		xj_keep_n = 0;          /* (the next flush is a whole one) */
+		xj_drop();
 #if FCORE_ENABLE
 		if (frk_hot)
 			fc_hot_runs = frk_saved_hot;

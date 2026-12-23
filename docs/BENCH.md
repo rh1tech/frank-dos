@@ -95,6 +95,24 @@ frk_pin 35..60 and frk_hot 2..4 all give 21 ±0.3; frk_hot=16 loses a fps, frk_p
 
 Profile at 21 fps (PC sampler, 50 cycles per x86 instruction): translated blocks 18%, the memory, stack and indirect-jump stubs 30%, fcore 12% (for 4.3% of the instructions, 3.2M rare ones through cpu_exec1 in flash), the sidecar's copies and lookups (frk_pull, memcpy from PSRAM, xj_find, the code pages) about 8%, the kernel, the SD card and the rest the remainder. XIP cache: 96.7% hits, 1M misses a second.
 
+## Blocks run from PSRAM (2026-12-23, M2 at 504 MHz)
+
+Doom 286, demo1 on map 11, jit=4. src/xjit/xj_far.inc runs the sidecar's blocks that aren't pinned from the store itself.
+
+| Step | fps | Flushes |
+|---|---|---|
+| no sidecar, before | 19.08 | |
+| no sidecar, translated blocks also kept in PSRAM (xj_l2.inc) | 20.40 | 83 |
+| sidecar, 50% pinned, the rest copied in | 22.07 | 149 |
+| sidecar, 50% pinned, the rest run from PSRAM | 22.09 | 2 |
+| sidecar, 85% pinned, the rest copied in | 18.50 | 2275 |
+| sidecar, 85% pinned, the rest run from PSRAM | 24.88..24.99 | 4 |
+| and real mode's stores without the TLB (xj_wok), xj_find in SRAM | **26.58..26.71** | 4 |
+
+90% pinned gives 24.6. Running from PSRAM gains nothing by itself; it lets the cache be filled with pinned blocks.
+
+Profile at 25 fps, 15 s of the demo (41.8 cycles per x86 instruction): the memory, stack and indirect-jump stubs about 40%, pinned blocks 17.5%, PSRAM 15%, flash 16%.
+
 ## The JIT on Doom 286, profiled (2026-11-24, NX at 378 MHz)
 
 Map 11 timedemo: the interpreter gets 4.770 fps, the JIT 3.664 fps.

@@ -676,6 +676,9 @@ static int load_config_from_sd(const char *filename) {
 //=============================================================================
 static void core1_entry(void);
 uint32_t core1_stack[512];     /* (file scope: "~C c1stack~" reads its paint) */
+#ifndef JIT_INI_BYTES
+#define JIT_INI_BYTES 1024      /* (~C jit N~: frankdos.ini; the counting builds take it smaller) */
+#endif
 static bool init_hardware(void) {
     /* clocks, flash timing, PSRAM: frank-sdk's, before main() */
     const size_t detected_psram = frank_psram_size();
@@ -810,13 +813,18 @@ static bool init_emulator(void) {
 #if XJIT_ENABLE && EXEC1_OVERLAY
     /* (jit=4 with frk=KB: the .FRK sidecars' store under the block table, src/frk.h) */
     const uint32_t frk_bytes = config_get_jit() == 4 ? ((uint32_t)config_get_frk() + 63u) / 64u * 65536u : 0;
+    /* (without sidecars, the translated blocks' second-level store there: xj_l2.inc) */
+    const uint32_t l2_bytes = config_get_jit() == 4 && !frk_bytes ? XJ_L2_RING + XJ_L2_TAB : 0;
     if (config_get_jit() == 4)
-        config.mem_size -= XJ_PSRAM_BYTES + frk_bytes;
+        config.mem_size -= XJ_PSRAM_BYTES + frk_bytes + l2_bytes;
 #endif
     pc = pc_new(vga_redraw, platform_poll, NULL, NULL, &config);
 #if XJIT_ENABLE && EXEC1_OVERLAY
     if (config_get_jit() == 4)
         xj_psram_init((uint8_t *)PSRAM_BASE_ADDR + (8u << 20) - FDOS_ARENA_BYTES - GFX_PSRAM_BYTES - XJ_PSRAM_BYTES);
+    if (l2_bytes)
+        xj_l2_init((uint8_t *)PSRAM_BASE_ADDR + (8u << 20) - FDOS_ARENA_BYTES - GFX_PSRAM_BYTES - XJ_PSRAM_BYTES - l2_bytes,
+                   XJ_L2_RING, XJ_L2_TAB);
     if (frk_bytes) {
         frk_init((uint8_t *)PSRAM_BASE_ADDR + (8u << 20) - FDOS_ARENA_BYTES - GFX_PSRAM_BYTES - XJ_PSRAM_BYTES - frk_bytes,
                  frk_bytes);
@@ -925,7 +933,7 @@ static void console_cmd(char *line) {
         if (on != 0 && on != 4)
             on = 2;
         FIL *const fp = &util_fil;
-        static char ini[1024] __attribute__((section(".psram_bss"))), out[1100] __attribute__((section(".psram_bss")));
+        static char ini[JIT_INI_BYTES] __attribute__((section(".psram_bss"))), out[JIT_INI_BYTES + 76] __attribute__((section(".psram_bss")));
         UINT n = 0;
         if (f_open(fp, CONFIG_PLATFORM_DIR "/frankdos.ini", FA_READ) == FR_OK) {
             f_read(fp, ini, sizeof ini - 1, &n);
@@ -949,7 +957,8 @@ static void console_cmd(char *line) {
         if (!done)
             k += snprintf(out + k, sizeof out - k, "%s[frank-386]\njit=%d\n", k && out[k - 1] != '\n' ? "\n" : "", on);
         UINT w = 0;
-        bool ok = f_open(fp, CONFIG_PLATFORM_DIR "/frankdos.ini", FA_WRITE | FA_CREATE_ALWAYS) == FR_OK &&
+        bool ok = config_ensure_dir() &&    /* (a card frank-dos has not saved to yet has no folder) */
+                  f_open(fp, CONFIG_PLATFORM_DIR "/frankdos.ini", FA_WRITE | FA_CREATE_ALWAYS) == FR_OK &&
                   f_write(fp, out, (UINT)k, &w) == FR_OK && w == k;
         if (ok)
             f_close(fp);
@@ -1017,6 +1026,15 @@ static void console_cmd(char *line) {
     else if (!strcmp(line, "frk")) {             /* jit=4: the program's .FRK sidecar */
         frk_print();
     }
+    else if (sscanf(line, "frkfar %d", &(int){0}) == 1) {   /* the blocks not pinned run from PSRAM (0: no; N: after N runs), from the next program */
+        extern bool frk_far_on;
+        extern uint8_t frk_far_hot;
+        int n = atoi(line + 7);
+        frk_far_on = n > 0;
+        if (n > 0)
+            frk_far_hot = (uint8_t)n;
+        printf("frkfar %d\n", n);
+    }
     else if (sscanf(line, "frkpin %d", &(int){0}) == 1) {   /* the cache's % pinned (from the next program) */
         extern uint8_t frk_pin_pct;
         frk_pin_pct = (uint8_t)atoi(line + 7);
@@ -1034,6 +1052,16 @@ static void console_cmd(char *line) {
         printf("xjzero\n");
     }
 #endif
+#if XJIT_ENABLE
+    else if (sscanf(line, "l2 %d", &(int){0}) == 1) {    /* jit=4: the store past the code cache (xj_l2.inc): 0 off, N on, taken after N runs */
+        extern void xj_l2_set(bool on);
+        extern uint8_t xj_l2_hot;
+        if (atoi(line + 3) > 0)
+            xj_l2_hot = (uint8_t)atoi(line + 3);
+        xj_l2_set(atoi(line + 3) != 0);
+        printf("l2 %d\n", atoi(line + 3));
+    }
+#endif
     else if (!strcmp(line, "jit")) {             /* the x86 JIT's counters (jit=4) */
 #if XJIT_ENABLE
         extern uint32_t xj_stat_blocks, xj_stat_flushes, xj_stat_interp, xj_stat_inval, xj_stat_enter,
@@ -1042,6 +1070,10 @@ static void console_cmd(char *line) {
                (unsigned long)xj_stat_blocks, (unsigned long)xj_stat_flushes, (unsigned long)xj_stat_inval,
                (unsigned long)xj_stat_smc, (unsigned long)xj_stat_enter, (unsigned long)xj_stat_link,
                (unsigned long)xj_stat_ind, (unsigned long)xj_stat_interp, (unsigned long)xj_stat_slow);
+        extern uint32_t xj_stat_l2put, xj_stat_l2get, xj_stat_l2old;
+        extern bool xj_l2_on;
+        printf("l2: %s, %lu blocks put, %lu taken, %lu changed since\n", xj_l2_on ? "on" : "off",
+               (unsigned long)xj_stat_l2put, (unsigned long)xj_stat_l2get, (unsigned long)xj_stat_l2old);
 #if FCORE_ENABLE
         extern uint32_t fc_stat_jit, fc_stat_jinsn, fc_stat_rare, fc_stat_slow;
         extern uint8_t fc_hot_runs;
@@ -1052,13 +1084,23 @@ static void console_cmd(char *line) {
                (unsigned long)xj_stat_kill, (unsigned long)xj_stat_nosmc);
         /* (diagnostic builds: what cpu_exec1 ran, by opcode, 0F xx at 1xx) */
 #if defined(FC_RAREOPS) || defined(XJ_IOPS)
+        static const char *const opn[] = { "fc rare:", "xj interp:" };
+        const uint32_t *oph[2] = { NULL, NULL };
+#ifdef FC_RAREOPS
+        extern uint32_t fc_stat_rop[0x200];
+        oph[0] = fc_stat_rop;
+#endif
+#ifdef XJ_IOPS
+        extern uint32_t xj_stat_iop[0x200];
+        oph[1] = xj_stat_iop;
+#endif
         for (int w = 0; w < 2; w++) {
-            extern uint32_t fc_stat_rop[0x200], xj_stat_iop[0x200];
-            uint32_t *h = w ? xj_stat_iop : fc_stat_rop;
-            printf(w ? "xj interp:" : "fc rare:");
+            if (!oph[w])
+                continue;
+            printf("%s", opn[w]);
             for (int k = 0; k < 0x200; k++)
-                if (h[k] > 2000)
-                    printf(" %x:%lu", k, (unsigned long)h[k]);
+                if (oph[w][k] > 2000)
+                    printf(" %x:%lu", k, (unsigned long)oph[w][k]);
             printf("\n");
         }
 #endif
