@@ -143,7 +143,13 @@ uint32_t frk_stat_pull, frk_stat_vfail, frk_stat_moved, frk_stat_prefill, frk_st
 uint8_t frk_pin_pct = 85, frk_hot = 2;
 static unsigned frk_npin;               /* (records [0, frk_npin) are pinned; set by the first prefill) */
 static bool frk_pins_known;
-static bool frk_pm_on, frk_early;       /* (its 32-bit code runs; a prefill: protected mode's may not be loaded yet) */
+static bool frk_gave_up;                /* (the pins, frk_thrash) */
+static uint32_t frk_thr_n;
+static bool frk_pm_on, frk_early;       /* (its 32-bit code runs; a prefill: the code may not be there yet) */
+/* real mode: pinned blocks weren't there at the prefill (a packed program
+ * unpacks itself first); how many were asked for since */
+static bool frk_late;
+static uint32_t frk_nlate;
 #if FCORE_ENABLE && !XJ_AOT
 static uint8_t frk_saved_hot;
 #endif
@@ -200,7 +206,7 @@ static bool frk_verify(CPUI386 *cpu, struct frk_blk *r, uint32_t lin)
 			nvol++;
 		}
 	if (!same || memcmp(cpu->phys_mem + lin + from, x + from, r->x86_len - from)) {
-		if (frk_early && (r->mode & 4))
+		if (frk_early)
 			return false;
 		r->flags |= FB_DEAD;    /* (rewritten: the translator's from now on) */
 		frk_stat_vfail++;
@@ -273,6 +279,16 @@ static bool frk_pinned(CPUI386 *cpu, uint32_t lin, uint32_t csbase, uint16_t mod
 	return r && (r->flags & FB_PIN) && frk_verify(cpu, r, lin);
 }
 
+/* the block asked for is a pinned one that wasn't there at the prefill:
+ * at the 1st, 4th, 16th... of them the pinned blocks go in again */
+static bool frk_late_due(CPUI386 *cpu, uint32_t lin, uint32_t csbase, uint16_t mode)
+{
+	if (!frk_late || (mode & 4) || !frk_pinned(cpu, lin, csbase, mode))
+		return false;
+	const uint32_t n = ++frk_nlate;
+	return !(n & (n - 1)) && (n & 0x55555555u);
+}
+
 /* the block at lin where it lies in the store (NULL: not there, changed,
  * or it is a pinned one: SRAM's) */
 bool frk_far_on = true;                 /* (~C frkfar 0~: copied into the cache, as before) */
@@ -326,6 +342,38 @@ static bool __attribute__((noinline)) frk_place_blk(CPUI386 *cpu, struct frk_blk
 	return true;
 }
 
+/* the cache was full again soon after the last flush, FRK_THRASH times in a
+ * row: what this program runs isn't what is pinned (Wolf3D draws with code
+ * it makes), and the pins only make the cache small. They go, with the
+ * blocks run from the store (true: a plain flush then); the sidecar's
+ * blocks are copied in when they are hot, as translated ones are. */
+#define FRK_THRASH 12u
+#define FRK_THRASH_CYC 6000000u         /* (guest instructions: about a third of a second) */
+static uint32_t frk_thr_at;
+static bool __attribute__((noinline)) frk_thrash(void)
+{
+	const uint32_t now = (uint32_t)xj_cpu->cycle;
+	frk_thr_n = now - frk_thr_at < FRK_THRASH_CYC ? frk_thr_n + 1 : 0;
+	frk_thr_at = now;
+	if (!frk_n || !frk_npin || frk_thr_n < FRK_THRASH)
+		return false;
+	for (unsigned k = 0; k < frk_n; k++) {
+		struct frk_blk *r = &frk_blk[k];
+		if (r->flags & FB_FAR)
+			r->flags |= FB_DEAD;    /* (linked in place) */
+		r->flags &= ~(FB_PIN | FB_FAR);
+	}
+	frk_npin = 0;
+	xj_far_n = 0;
+	xj_nundo = 0;
+	frk_gave_up = true;
+#if FCORE_ENABLE
+	if (frk_hot)
+		fc_hot_runs = frk_saved_hot;
+#endif
+	return true;
+}
+
 /* after a flush (and a load): the pinned blocks into the cache, hottest
  * first, before anything else */
 static void frk_prefill(CPUI386 *cpu)
@@ -353,7 +401,8 @@ static void frk_prefill(CPUI386 *cpu)
 		frk_pins_known = true;
 	}
 	const uint32_t gen = xj_gen;
-	const bool fresh = xj_nblks == 1;       /* (right after a whole flush: they're blocks 1.. and stay) */
+	const bool fresh = xj_nblks == (xj_keep_n > 1 ? xj_keep_n : 1); /* (right after a flush: they're blocks 1.. and stay) */
+	frk_late = false;
 	for (unsigned k = 0; k < frk_npin; k++) {
 		struct frk_blk *r = &frk_blk[k];
 		if ((r->flags & (FB_DEAD | FB_PIN)) != FB_PIN)
@@ -361,16 +410,19 @@ static void frk_prefill(CPUI386 *cpu)
 		uint32_t cb = frk_csbase(r), lin = cb + r->eip;
 		if (xj_find(lin, cb, r->mode))
 			continue;
+		const unsigned had = xj_nblks;
 		if (!frk_place_blk(cpu, r, lin, cb))
 			break;
-		frk_stat_prefill++;
+		if (xj_nblks != had)
+			frk_stat_prefill++;
+		else if (!(r->mode & 4) && !(r->flags & FB_DEAD))
+			frk_late = true;
 	}
 	if (gen != xj_gen) {
 		/* (they didn't fit, the code pages' table most likely: none
 		 * pinned for this program, or every flush would bring another) */
 		frk_npin = 0;
-		frk_refill = false;
-		xj_keep_n = 0;
+		frk_refill = frk_late = false;
 	} else if (fresh) {
 		xj_keep_n = xj_nblks;
 		xj_keep_free = xj_free;
@@ -528,7 +580,11 @@ static void frk_load(uint16_t psp, int kind, uint32_t ident, frk_read_fn rd, voi
 	frk_n = k;
 	frk_stat_moved = moved;
 	frk_pins_known = false;
+	frk_gave_up = false;
+	frk_thr_n = 0;
 	frk_pm_on = false;
+	frk_late = false;
+	frk_nlate = 0;
 	frk_refill = true;
 	printf("frk: %s: %u of %lu blocks, %lu KB%s\n", frk_name, k, (unsigned long)h.nblk,
 	       (unsigned long)((data + end - frk_store) / 1024), delta ? " (loaded at another segment)" : "");
@@ -550,11 +606,12 @@ static void frk_set_name(const char *path)
 void frk_print(void)
 {
 	printf("frk: %s %u blocks in the store (%lu KB), %lu taken, %lu changed since; %lu moved; "
-	       "%u pinned (%lu KB, %u%% of the cache), %lu put back; hot at %u; "
+	       "%u pinned (%lu KB, %u%% of the cache)%s, %lu put back; hot at %u; "
 	       "%lu flushes kept them, %lu blocks not in the store; hot code asked for %lu found, %lu empty, %lu not\n",
 	       frk_n ? frk_name : "-", frk_n, (unsigned long)(frk_size / 1024), (unsigned long)frk_stat_pull,
 	       (unsigned long)frk_stat_vfail, (unsigned long)frk_stat_moved, frk_npin,
-	       (unsigned long)(frk_stat_pinhw * 2 / 1024), frk_pin_pct, (unsigned long)frk_stat_prefill, frk_hot,
+	       (unsigned long)(frk_stat_pinhw * 2 / 1024), frk_pin_pct, frk_gave_up ? " until it was too small" : "",
+	       (unsigned long)frk_stat_prefill, frk_hot,
 	       (unsigned long)xj_stat_kflush, (unsigned long)frk_stat_fresh, (unsigned long)xj_stat_hot[0],
 	       (unsigned long)xj_stat_hot[1], (unsigned long)xj_stat_hot[2]);
 #if !XJ_AOT
@@ -584,6 +641,19 @@ static void frk_lend(bool lend)
 		xj_l2_set(false);
 	else
 		xj_l2_init(frk_store, ring, ring / 16);
+}
+
+/* a sidecar is in the store: what it leaves is the run-time store's, for
+ * the code it lacks (Wolf3D makes its drawers in memory) */
+static void frk_lend_rest(void)
+{
+	uint8_t *at = (uint8_t *)(frk_miss + 2 * FRK_MISS);
+	const uint32_t room = frk_size - (uint32_t)(at - frk_store);
+	uint32_t ring = 1u << 20;
+	while (ring + ring / 16 > room)
+		ring /= 2;
+	if (ring >= 128u << 10)
+		xj_l2_init(at, ring, ring / 16);
 }
 
 void frk_init(void *store, uint32_t bytes)
@@ -620,8 +690,13 @@ void frk_attach(uint16_t psp, uint16_t paras, int kind, uint32_t ident, const ch
 	if (!frk_n)
 		frk_lend(true);
 #if FCORE_ENABLE
+	const uint8_t was_hot = fc_hot_runs;
+#endif
+	if (frk_n)
+		frk_lend_rest();
+#if FCORE_ENABLE
 	if (frk_n && frk_hot) {
-		frk_saved_hot = fc_hot_runs;
+		frk_saved_hot = was_hot;
 		fc_hot_runs = frk_hot;
 	}
 #endif

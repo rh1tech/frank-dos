@@ -148,6 +148,8 @@ static void FC_FUNC(fc_st_slow)(CPUI386 *cpu, int seg, uword lin, int n, uword v
 	if (!(cpu->cr0 & CR0_PG) && segcheck(cpu, 2, seg, 0, n) && vga_pl_store(lin, v, n))
 		return;
 	fc_stat_slow++;
+	if (!(cpu->cr0 & CR0_PG) && segcheck(cpu, 2, seg, 0, n) && store_same(cpu, lin, n, v))
+		return;
 	if (!segcheck(cpu, 2, seg, 0, n) || !translate_laddr(cpu, &o, 2, lin, n, cpu->cpl))
 		fc_raise();
 	if (n == 1)

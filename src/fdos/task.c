@@ -5570,15 +5570,158 @@ COUNT DosComLoader(dos_far_ptr namep, exec_blk * exp, COUNT mode, COUNT fd)
   return SUCCESS;
 }
 
+/* Programs packed by PKLITE and Microsoft's EXEPACK unpack wrongly below
+   64 KB ("Packed file is corrupt"): their stubs count on addresses that wrap
+   at 1 MB. EXEPACK is unpacked by the kernel (exe_unpack); a PKLITE program,
+   or one that has an EXEPACK program inside (Out Run), is loaded above
+   64 KB, as DOS's LOADFIX does. (the EXE header is in SecPathBuffer) */
+STATIC BOOL exe_is_pklite(COUNT fd)
+{
+  return SftSeek(fd, 0x1e, SEEK_SET) >= SUCCESS
+      && DosRWSft(fd, 4, task_sec_path_far(TASK_RELOC_OFF), XFR_READ) == 4
+      && task_sec_read16(TASK_RELOC_OFF) == 0x4b50              /* "PKLI" */
+      && task_sec_read16(TASK_RELOC_OFF + 2) == 0x494c;
+}
+
+/* "Packed file is corrupt" from linear address p on, 0: isn't there */
+STATIC uint32_t exe_find_packed(uint32_t p, uint32_t end)
+{
+  static const char msg[] = "Packed file is corrupt";
+  UBYTE b[256 + 22];
+
+  for (; p + 22 <= end; p += 256)
+  {
+    unsigned n = end - p < sizeof b ? (unsigned)(end - p) : (unsigned)sizeof b;
+    guest_read_block(p, b, n);
+    for (unsigned i = 0; i + 22 <= n; i++)
+      if (b[i] == 'P' && !memcmp(b + i, msg, 22))
+        return p + i;
+  }
+  return 0;
+}
+
+/* an EXEPACK program, loaded at start_seg with room paragraphs from there on:
+   unpacked and relocated, its own CS:IP and SS:SP in regs (FALSE: it isn't
+   one, or it is odd: left as it is, for its own stub) */
+STATIC BOOL exe_unpack(UWORD start_seg, uint32_t room, UWORD regs[4])
+{
+  const uint32_t base = (uint32_t)start_seg << 4, hl = EXE_U16(exInitIP),
+                 at = base + ((uint32_t)EXE_U16(exInitCS) << 4);
+  UWORD h[9];
+  uint32_t src, dst, tab, end, size, skip;
+  int i;
+
+  if ((hl != 16 && hl != 18) || pload16(at + hl - 2) != 0x4252)         /* "RB" */
+    return FALSE;
+  for (i = 0; i < 9; i++)
+    h[i] = pload16(at + 2 * i);
+  /* IP CS - size SP SS length, (18 bytes: skip), "RB" */
+  skip = hl == 18 ? h[7] : 1;
+  size = h[3];
+  dst = (uint32_t)h[6] << 4;
+  src = (uint32_t)EXE_U16(exInitCS) << 4;
+  if (!skip || size < hl + 22 || (skip - 1) * 16 > src || (skip - 1) * 16 > dst
+      || dst < src || dst + 16 + size > room * 16)
+    return FALSE;
+  tab = exe_find_packed(at + hl, at + size);
+  if (!tab)
+    return FALSE;
+
+  /* its block (the relocations are behind the message) goes above what is
+     unpacked, as its stub moves itself */
+  end = base + dst + 16;
+  guest_move_block(end, at, size);
+  tab = tab + 22 - at + end;
+  end += size;
+
+  src = base + src - (skip - 1) * 16;
+  dst = base + dst - (skip - 1) * 16;
+  for (i = 0; i < 15 && src > base && pload8(src - 1) == 0xff; i++)
+    src--;
+  for (;;)
+  {
+    UBYTE cmd;
+    UWORD n;
+    if (src < base + 3)
+      return FALSE;
+    cmd = pload8(--src);
+    src -= 2;
+    n = pload16(src);
+    if (n > dst - base)
+      return FALSE;
+    if ((cmd & 0xfe) == 0xb0)
+    {
+      UBYTE v;
+      if (src == base)
+        return FALSE;
+      v = pload8(--src);
+      while (n--)
+        pstore8(--dst, v);
+    }
+    else if ((cmd & 0xfe) == 0xb2)
+    {
+      if (n > src - base)
+        return FALSE;
+      while (n--)
+        pstore8(--dst, pload8(--src));
+    }
+    else
+      return FALSE;
+    if (cmd & 1)
+      break;
+  }
+
+  for (i = 0; i < 16 && tab + 2 <= end; i++)
+  {
+    UWORD n = pload16(tab);
+    for (tab += 2; n && tab + 2 <= end; n--, tab += 2)
+    {
+      uint32_t spot = base + ((uint32_t)i << 16) + pload16(tab);
+      pstore16(spot, (UWORD)(pload16(spot) + start_seg));
+      frk_reloc(spot);
+    }
+  }
+  regs[0] = h[1];
+  regs[1] = h[0];
+  regs[2] = h[5];
+  regs[3] = h[4];
+  return TRUE;
+}
+
+/* a block over what is free below 64 KB (its MCB's segment; 0: none is
+   needed), so what is allocated next starts above */
+STATIC seg loadfix_pad(void)
+{
+  seg at;
+  UWORD got;
+  UBYTE access = fdos_dos_mem_access_mode();
+
+  fdos_dos_set_mem_access_mode(FIRST_FIT);
+  if (DosMemAlloc(1, FIRST_FIT, &at, &got) != SUCCESS)
+    at = 0;
+  else
+  {
+    DosMemFree(at);
+    if (at >= 0x0ffd || DosMemAlloc((UWORD)(0x0ffe - at), FIRST_FIT, &at, &got) != SUCCESS)
+      at = 0;
+  }
+  fdos_dos_set_mem_access_mode(access);
+  return at;
+}
+
 COUNT DosExeLoader(dos_far_ptr namep, exec_blk * exp, COUNT mode, COUNT fd)
 {
   UWORD mem, env = 0, start_seg, asize = 0;
   UWORD exe_size;
   UWORD image_size;
+  UWORD regs[4];                /* (the program's CS IP SS SP) */
+  UBYTE load_high = (UBYTE)(mode & LOAD_HIGH);
+  BOOL above = FALSE;           /* (above 64 KB: exe_is_pklite) */
   /* (the sidecar's check that it is this program's: before the buffer goes) */
   const uint32_t frk_ident =
       frk_wanted() ? task_frk_crc(0, task_sec_path_linear, sizeof(exe_header)) : 0;
 
+again:
   image_size = (EXE_U16(exPages) << 5) - EXE_U16(exHeaderSize);
 
   if ((mode & 0x7f) != EXEC_OVERLAY)
@@ -5603,8 +5746,17 @@ COUNT DosExeLoader(dos_far_ptr namep, exec_blk * exp, COUNT mode, COUNT fd)
 
     rc = ChildEnvGuest(exp, &env, namep);
 
+    seg pad = rc == SUCCESS && (above || exe_is_pklite(fd)) ? loadfix_pad() : 0;
     if (rc == SUCCESS)
+    {
       rc = ExecMemLargest(&asize, exe_size);
+      if (rc != SUCCESS && pad)
+      {
+        DosMemFree(pad);        /* (too big for what is above: as it was) */
+        pad = 0;
+        rc = ExecMemLargest(&asize, exe_size);
+      }
+    }
 
     exe_size = image_size + EXE_U16(exMaxAlloc);
     if (exe_size > asize || exe_size < image_size)
@@ -5617,6 +5769,8 @@ COUNT DosExeLoader(dos_far_ptr namep, exec_blk * exp, COUNT mode, COUNT fd)
 
     if (rc == SUCCESS)
       rc = ExecMemAlloc(exe_size, &mem, &asize);
+    if (pad)
+      DosMemFree(pad);
     if (rc != SUCCESS)
       DosMemFree(env);
 
@@ -5676,6 +5830,11 @@ COUNT DosExeLoader(dos_far_ptr namep, exec_blk * exp, COUNT mode, COUNT fd)
     }
   }
 
+  regs[0] = EXE_U16(exInitCS);
+  regs[1] = EXE_U16(exInitIP);
+  regs[2] = EXE_U16(exInitSS);
+  regs[3] = EXE_U16(exInitSP);
+
   {
     COUNT i;
 
@@ -5713,6 +5872,52 @@ COUNT DosExeLoader(dos_far_ptr namep, exec_blk * exp, COUNT mode, COUNT fd)
         frk_reloc(spot);
       }
     }
+#ifndef __arm__
+    /* the host records a sidecar: a program packed by LZEXE 0.91 relocates
+       itself; its table is in the unpacker, at its CS:0158 */
+    if (mode != EXEC_OVERLAY && frk_wanted()
+        && SftSeek(fd, 0x1c, SEEK_SET) >= SUCCESS
+        && DosRWSft(fd, 4, task_sec_path_far(TASK_RELOC_OFF), XFR_READ) == 4
+        && task_sec_read16(TASK_RELOC_OFF) == 0x5a4c              /* "LZ91" */
+        && task_sec_read16(TASK_RELOC_OFF + 2) == 0x3139)
+    {
+      const uint32_t base = (uint32_t)start_seg << 4;
+      uint32_t p = base + ((uint32_t)EXE_U16(exInitCS) << 4) + 0x158, at = 0;
+      const uint32_t end = p + 0x10000;
+      while (p < end)
+      {
+        uint32_t span = pload8(p++);
+        if (!span)
+        {
+          span = pload16(p);
+          p += 2;
+          if (!span)
+          {
+            at += 0xfff0;
+            continue;
+          }
+          if (span == 1)
+            break;
+        }
+        at += span;
+        frk_reloc(base + at);
+      }
+    }
+#endif
+  }
+
+  if (mode != EXEC_OVERLAY
+      && !exe_unpack(start_seg, (uint32_t)mem + asize - start_seg, regs)
+      && mem < 0x0ff0 && !above
+      && exe_find_packed((uint32_t)start_seg << 4, (uint32_t)(mem + image_size) << 4))
+  {
+    /* (the image is read again: relocated above, or half unpacked) */
+    above = TRUE;
+    DosMemFree(mem - 1);
+    DosMemFree(env);
+    env = 0;
+    mode |= load_high;
+    goto again;
   }
 
   DosCloseSft(fd, FALSE);
@@ -5729,8 +5934,8 @@ COUNT DosExeLoader(dos_far_ptr namep, exec_blk * exp, COUNT mode, COUNT fd)
               task_idata_read16(offsetof(struct dos_data, cu_psp)),
               mem + asize);
     fcbcode = patchPSPGuest(mem - 1, env, exp, namep);
-    exp->exec.stack = MK_FP(EXE_U16(exInitSS) + start_seg, EXE_U16(exInitSP));
-    exp->exec.start_addr = MK_FP(EXE_U16(exInitCS) + start_seg, EXE_U16(exInitIP));
+    exp->exec.stack = MK_FP(regs[2] + start_seg, regs[3]);
+    exp->exec.start_addr = MK_FP(regs[0] + start_seg, regs[1]);
     if (frk_wanted())
       task_frk_attach(namep, mem, 0, frk_ident);
     load_transfer(mem, exp, fcbcode, mode);

@@ -32,7 +32,10 @@ def main():
     data = open(local, 'rb').read()
     s = serial.Serial(port, 115200, timeout=0.2)
     s.reset_input_buffer()
-    s.write(('~C put %s %d~' % (remote, len(data))).encode())
+    cmd = ('~C put %s %d~' % (remote, len(data))).encode()
+    for i in range(0, len(cmd), 8):     # (a UART holds 32 bytes until the main loop reads them)
+        s.write(cmd[i:i + 8])
+        time.sleep(0.03)
     buf = b''
     t = time.time() + 5
     while b'PUT READY' not in buf and b'PUT FAIL' not in buf and time.time() < t:

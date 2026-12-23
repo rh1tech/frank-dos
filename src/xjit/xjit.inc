@@ -412,12 +412,19 @@ static void xj_wok_all(void)
 uint32_t xj_stat_kflush;
 uint32_t xj_stat_hot[3];                /* (xj_hot_code: found, found empty, not found) */
 static void xj_flush_keep(void);
+#if !XJ_AOT
+static bool frk_thrash(void);
+#endif
 
 /* (out of line, in flash: the jit=1 variant's jit_flush calls it, and one
  * overlay variant mustn't reach into another) */
 static void __attribute__((noinline)) xj_flush(void)
 {
-	if ((xj_keep_n > 1 || xj_far_n) && xj_cpu) {
+	if ((xj_keep_n > 1 || xj_far_n) && xj_cpu
+#if !XJ_AOT
+	    && !frk_thrash()
+#endif
+	    ) {
 		xj_flush_keep();
 		return;
 	}
@@ -579,7 +586,10 @@ static bool xj_blocks_at(uword lin, uword len, bool kill)
 		struct xj_cpage *c = xj_cpage_find(p);
 		if (!c)
 			continue;
-		for (unsigned i = c->head; i; i = xj_pnext[i]) {
+		/* (the dead ones leave the list: code patched all the time made
+		 * it thousands long until the next flush) */
+		for (uint16_t *at = &c->head; *at;) {
+			const unsigned i = *at;
 			struct xj_blk *bk = &xj_blks[i];
 			if (bk->mode != XJ_DEAD && bk->lin < lin + len && lin < bk->lin + xj_blen[i]) {
 				if (!kill)
@@ -587,6 +597,10 @@ static bool xj_blocks_at(uword lin, uword len, bool kill)
 				xj_kill(bk);
 				any = true;
 			}
+			if (bk->mode == XJ_DEAD)
+				*at = xj_pnext[i];
+			else
+				at = &xj_pnext[i];
 		}
 	}
 	return any;
@@ -775,6 +789,8 @@ static void XJ_FUNC(xj_slow_st)(CPUI386 *cpu, uint32_t lin, uint32_t gs, uint32_
 		cpu->xj_flag = XF_MFAULT;
 		return;
 	}
+	if (store_same(cpu, lin, size, val))
+		return;
 	/* into translated code: the instruction is cpu_exec1's, from its
 	 * start (nothing stored yet), and the cache goes (xj_exec, once it has
 	 * found the instruction) */
@@ -1479,6 +1495,8 @@ static void __attribute__((noinline)) xj_flush_keep(void)
 	xj_nblks = pins ? xj_keep_n : 1;
 	xj_mfree = pins ? xj_keep_mfree : 0;
 	xj_free = pins ? xj_keep_free : xj_stubs_end;
+	if (!pins)
+		frk_refill = true;      /* (none in: a prefill, now or once they are there) */
 	xj_gen++;
 	xj_used = true;
 	xj_stat_flushes++;
@@ -1613,8 +1631,15 @@ static struct xj_blk *__attribute__((noinline)) xj_translate_blk(CPUI386 *cpu, u
 		 * its loader: the pinned blocks go in once it runs) */
 		if ((mode & 5) == 5 && !frk_pm_on && frk_pinned(cpu, lin, csbase, mode)) {
 			frk_pm_on = true;
-			xj_keep_n = 0;
 			xj_flush();
+			frk_refill = true;
+			return NULL;
+		}
+		/* (the pinned ones there already stay, the others go in after
+		 * them: blocks in PSRAM jump to pinned ones, unnoted) */
+		if (frk_late_due(cpu, lin, csbase, mode)) {
+			xj_flush();
+			frk_refill = true;
 			return NULL;
 		}
 		struct xj_blk *far = frk_far(cpu, lin, csbase, mode);

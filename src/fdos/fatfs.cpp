@@ -998,8 +998,15 @@ COUNT DosCloseSft(int sft_idx, BOOL commitonly)
 
   const UWORD flags = sftp.flags();
   if (flags & SFT_FSHARED)
-    return network_redirector_fp(
+  {
+    const COUNT rc = network_redirector_fp(
         commitonly ? REM_FLUSH : REM_CLOSE, (void *)(uintptr_t)(((uint32_t)FP_SEG(_s) << 16) | FP_OFF(_s)));
+    /* the last close leaves 0xffff there, "being closed" (netredirect.c, as
+       MS-DOS has it): the entry is free only at 0 */
+    if (!commitonly && sftp.count() == 0xffffu)
+      sftp.count(0);
+    return rc;
+  }
   if (flags & SFT_FDEVICE)
   {
     const dos_far_ptr devp = sftp.dev();

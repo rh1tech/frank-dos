@@ -5577,13 +5577,16 @@ static void fcom_copy_error1(CPU *cpu, UWORD command_psp,
   dos_puts(cpu, command_psp, g, "\r\n");
 }
 
-static char *fcom_copy_scan_token(char **cursor, int *plus)
+/* the next argument, ended in place; *joined (0 before the first): a '+'
+   the terminator was written over; *plus: a '+' stands before this one */
+static char *fcom_copy_scan_token(char **cursor, int *plus, int *joined)
 {
   char *p = skip_space(*cursor);
   char *start;
   char *dst;
 
-  *plus = 0;
+  *plus = *joined;
+  *joined = 0;
 
   while (*p == '+') {
     *plus = 1;
@@ -5611,15 +5614,11 @@ static char *fcom_copy_scan_token(char **cursor, int *plus)
       *dst++ = *p++;
   }
 
-  *dst = '\0';
-
-  p = skip_space(p);
-  if (*p == '+') {
-    *plus = 1;
-    while (*p == '+')
-      ++p;
+  if (dst == p && *p != '\0') {
+    *joined = *p == '+';
+    ++p;
   }
-
+  *dst = '\0';
   *cursor = p;
   return start;
 }
@@ -5714,12 +5713,13 @@ static int fcom_copy_count_items(char *line, unsigned *items,
   char *cursor = line;
   char *arg;
   int plus;
+  int joined = 0;
   int previous = 0;
 
   *items = 0;
   *groups = 0;
 
-  while ((arg = fcom_copy_scan_token(&cursor, &plus)) != NULL) {
+  while ((arg = fcom_copy_scan_token(&cursor, &plus, &joined)) != NULL) {
     if ((arg[0] == '/' || arg[0] == '-') && arg[1] != '\0')
       continue;
 
@@ -5745,13 +5745,14 @@ static int fcom_copy_parse_items(CPU *cpu, UWORD command_psp,
   char *cursor = line;
   char *arg;
   int plus;
+  int joined = 0;
   int flags = parse->opt_a
       ? FCOM_COPY_ASCII
       : (parse->opt_b ? FCOM_COPY_BINARY : 0);
   unsigned group = 0;
   unsigned index = 0;
 
-  while ((arg = fcom_copy_scan_token(&cursor, &plus)) != NULL) {
+  while ((arg = fcom_copy_scan_token(&cursor, &plus, &joined)) != NULL) {
     if (fcom_copy_option(arg, parse, &flags)) {
       if (index != 0)
         parse->items[index - 1].flags = (UBYTE)flags;
@@ -5920,6 +5921,9 @@ static int fcom_copy_group(CPU *cpu, UWORD command_psp,
           return 0;
         }
         strcpy(source_path, source_name);
+      } else if (strchr(parse->items[i].name, '*') == NULL &&
+                 strchr(parse->items[i].name, '?') == NULL) {
+        strcpy(source_path, parse->items[i].name);
       } else if (!fcom_copy_build_match(
                      source_path, sizeof(source_path),
                      parse->items[i].name, base)) {
@@ -6941,6 +6945,8 @@ static int fcom_loadfix_prepare(UWORD command_psp, unsigned *count)
 
     wanted = (UWORD)(0x1000u - data_seg);
     rc = DosMemChange(data_seg, wanted, &maximum);
+    if (rc == DE_NOMEM)         /* a hole that ends below 64 KB: all of it */
+      rc = maximum > 1 ? DosMemChange(data_seg, maximum, &maximum) : SUCCESS;
     if (rc < SUCCESS) {
       (void)DosMemFree(mcb_seg);
       return rc;

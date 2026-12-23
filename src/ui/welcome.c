@@ -159,7 +159,7 @@ void welcome_begin(bool show) {
     snprintf(s, sizeof s, "%s-%s-%s-%dMHZ-%uK-20%c%c%c%c%c%c-FRANKDOS", FW_VERSION, FRANK_BOARD_ID, chip_name(), FRANK_CPU_MHZ,
              (unsigned)(frank_psram_size() / 1024), date[6], date[7], date[0], date[1], date[3], date[4]);
     osd_print(0, OSD_ROWS - 1, s, A_TEXT);
-    osd_print(0, OSD_ROWS - 2, "(C) 2026 Mikhail Matveev, DnCraptor; FreeDOS: GPL-2.0", A_TEXT);
+    osd_print(0, OSD_ROWS - 2, "(C) 2026 Mikhail Matveev; FreeDOS: GPL-2.0", A_TEXT);
     y = 9;
     osd_show();
 }

@@ -1122,6 +1122,16 @@ static inline __attribute__((always_inline)) u32 load32(CPUI386 *cpu, OptAddr *r
 	return load32_slow(cpu, res);
 }
 
+/* n bytes at lin (no paging) are plain memory and v already: the store
+ * changes nothing, so translated code there stays (Wolf3D's ray caster
+ * patches its jumps for every column, mostly to what they were) */
+static inline bool store_same(CPUI386 *cpu, uint32_t lin, unsigned n, uint32_t v)
+{
+	if ((lin >= 0xa0000 - 3 && lin < 0x100000) || lin >= (uint32_t)cpu->phys_mem_size - 3)
+		return false;
+	return !memcmp(cpu->phys_mem + lin, &v, n);
+}
+
 static inline __attribute__((always_inline)) void store8(CPUI386 *cpu, OptAddr *res, u8 val)
 {
 	if (likely(res->res == ADDR_OK1))
