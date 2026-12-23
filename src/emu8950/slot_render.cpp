@@ -7,13 +7,17 @@
 #include <cstring>
 
 #if PICO_ON_DEVICE
-#include "hardware/interp.h"
+#include "pico.h"
+#define SYNTH_FN __attribute__((noinline, noclone, section(".time_critical.opl")))
+#define SYNTH_DATA __attribute__((section(".data.opl")))
 #if FRANK_DOS_SCRATCH
 #define SLOT_RENDER_DATA __scratch_x("slot_render_cpp")
 #else
-#define SLOT_RENDER_DATA        /* (PIO HDMI has the scratch banks) */
+#define SLOT_RENDER_DATA SYNTH_DATA     /* (PIO HDMI has the scratch banks) */
 #endif
 #else
+#define SYNTH_FN __attribute__((noinline))
+#define SYNTH_DATA
 #define SLOT_RENDER_DATA
 #endif
 
@@ -30,29 +34,29 @@ static_assert(PM_DPHASE > 0, "");
 
 #define INLINE inline
 // todo combine all these tablles into 1
-static uint8_t eg_step_tables_fast[4][8] = {
+static SYNTH_DATA uint8_t eg_step_tables_fast[4][8] = {
         {1, 1, 1, 1, 1, 1, 1, 1},
         {1, 1, 1, 2, 1, 1, 1, 2},
         {1, 2, 1, 2, 1, 2, 1, 2},
         {1, 2, 2, 2, 1, 2, 2, 2},
 };
-static uint8_t eg_step_tables_fast2[4][8] = {
+static SYNTH_DATA uint8_t eg_step_tables_fast2[4][8] = {
         {2, 2, 2, 2, 2, 2, 2, 2},
         {2, 2, 2, 4, 2, 2, 2, 4},
         {2, 4, 2, 4, 2, 4, 2, 4},
         {2, 4, 4, 4, 2, 4, 4, 4},
 };
-static uint8_t eg_step_tables[4][8] = {
+static SYNTH_DATA uint8_t eg_step_tables[4][8] = {
         {0, 1, 0, 1, 0, 1, 0, 1},
         {0, 1, 0, 1, 1, 1, 0, 1},
         {0, 1, 1, 1, 0, 1, 1, 1},
         {0, 1, 1, 1, 1, 1, 1, 1},
 };
-static uint8_t eg_step_table4[8] = {
+static SYNTH_DATA uint8_t eg_step_table4[8] = {
         4,4,4,4,4,4,4,4
 };
 // too can find this elesewhere
-static uint8_t eg_step_table0[8] = {
+static SYNTH_DATA uint8_t eg_step_table0[8] = {
         0,0,0,0,0,0,0,0
 };
 
@@ -80,7 +84,7 @@ static uint8_t eg_step_table0[8] = {
 //};
 
 /* offset to fnum, rough approximation of 14 cents depth. */
-static int8_t pm_table[8][PM_PG_WIDTH] = {
+static SYNTH_DATA int8_t pm_table[8][PM_PG_WIDTH] = {
         {0, 0, 0, 0, 0, 0,  0,  0},    // fnum = 000xxxxx
         {0, 0, 1, 0, 0, 0,  -1, 0},   // fnum = 001xxxxx
         {0, 1, 2, 1, 0, -1, -2, -1}, // fnum = 010xxxxx
@@ -91,7 +95,7 @@ static int8_t pm_table[8][PM_PG_WIDTH] = {
         {0, 3, 7, 3, 0, -3, -7, -3}, // fnum = 111xxxxx
 };
 // todo we are probably fine with pm_table_half[x] = pm_table[x/2] >> 1 as an approcimation, but keeping separate for diff for now
-static int8_t pm_table_half[8][PM_PG_WIDTH] = {
+static SYNTH_DATA int8_t pm_table_half[8][PM_PG_WIDTH] = {
         {0 >> 1, 0 >> 1, 0 >> 1, 0 >> 1, 0 >> 1, 0 >> 1,  0 >> 1,  0 >> 1},    // fnum = 000xxxxx
         {0 >> 1, 0 >> 1, 1 >> 1, 0 >> 1, 0 >> 1, 0 >> 1,  -1 >> 1, 0 >> 1},   // fnum = 001xxxxx
         {0 >> 1, 1 >> 1, 2 >> 1, 1 >> 1, 0 >> 1, -1 >> 1, -2 >> 1, -1 >> 1}, // fnum = 010xxxxx
@@ -104,7 +108,7 @@ static int8_t pm_table_half[8][PM_PG_WIDTH] = {
 
 /* clang-format off */
 /* exp_table[255-x] = round((exp2((double)x / 256.0) - 1) * 1024) */
-static uint16_t exp_table[256] = {
+static uint16_t SLOT_RENDER_DATA exp_table[256] = {
         1024+1018,  1024+1013,  1024+1007,  1024+1002,   1024+996,   1024+991,   1024+986,   1024+980,   1024+975,   1024+969,   1024+964,   1024+959,   1024+953,   1024+948,   1024+942,   1024+937,
         1024+932,   1024+927,   1024+921,   1024+916,   1024+911,   1024+906,   1024+900,   1024+895,   1024+890,   1024+885,   1024+880,   1024+874,   1024+869,   1024+864,   1024+859,   1024+854,
         1024+849,   1024+844,   1024+839,   1024+834,   1024+829,   1024+824,   1024+819,   1024+814,   1024+809,   1024+804,   1024+799,   1024+794,   1024+789,   1024+784,   1024+779,   1024+774,
@@ -125,7 +129,7 @@ static uint16_t exp_table[256] = {
 
 /* logsin_table[x] = round(-log2(sin((x + 0.5) * PI / (PG_WIDTH / 4) / 2)) * 256) */
 
-static uint32_t ml_table[16] = {1, 1 * 2, 2 * 2, 3 * 2, 4 * 2, 5 * 2, 6 * 2, 7 * 2,
+static SYNTH_DATA uint32_t ml_table[16] = {1, 1 * 2, 2 * 2, 3 * 2, 4 * 2, 5 * 2, 6 * 2, 7 * 2,
                                 8 * 2, 9 * 2, 10 * 2, 10 * 2, 12 * 2, 12 * 2, 15 * 2, 15 * 2};
 
 #if !EMU8950_NO_WAVE_TABLE_MAP
@@ -176,7 +180,7 @@ static uint16_t SLOT_RENDER_DATA logsin_table[LOGSIN_TABLE_SIZE] = {
 //  _  _
 // / \/ \ which is abs(sine) wave
 //
-static uint16_t wav_or_table_lookup[4][4] = {
+static SYNTH_DATA uint16_t wav_or_table_lookup[4][4] = {
         {0x0000, 0x0000, 0x8000, 0x8000}, // .. negate second half
         {0x0000, 0x0000, 0x0fff, 0x0fff}, // .. attenuate second half
         {0x0000, 0x0000, 0x0000, 0x0000}, // .. leave second half alone
@@ -184,93 +188,17 @@ static uint16_t wav_or_table_lookup[4][4] = {
 };
 #endif
 
-static INLINE int16_t calc_sample(const SLOT_RENDER *slot, uint32_t index, int16_t am) {
-
-#if !EMU8950_NO_WAVE_TABLE_MAP
-    uint16_t h = slot->wave_table[index & (PG_WIDTH - 1)];
-#else
-#if PICO_ON_DEVICE
-    interp0->accum[0] = index << 1;
-    uint16_t h = *(uint16_t *)(interp0->peek[0]) | *(uint16_t *)(interp0->peek[1]);
-#else
-    uint16_t h =  slot->wav_or_table[(index >> (PG_BITS - 2)) & 3] | slot->logsin_table[(index & (PG_WIDTH / 2 - 1))];
-#endif
-#endif
-    uint16_t att = h + slot->eg_out_tll_lsl3 + am;
-    int16_t t = exp_table[att&0xff];
-    // note we're really just bit clearing the original top bit 15 ..
-    // todo presumably the & is ignored on ARM?
-    int16_t res = t >> ((att>>8)&127);
-    if (!res) return res; // maybe make things more compatible
-#if EMU8950_LINEAR_NEG_NOT_NOT
-    return ((att & 0x8000) ? -res : res) << 1;
-#else
-    return ((att & 0x8000) ? ~res : res) << 1;
-#endif
+/* (ifs, not a switch: its table would be in the flash) */
+static INLINE __attribute__((always_inline)) const uint8_t *get_step_table(const SLOT_RENDER *slot, const uint8_t *at15) {
+    const unsigned h = slot->eg_rate_h, l = slot->eg_rate_l;
+    if (h - 1 < 12)
+        return eg_step_tables[l];
+    if (h == 13)
+        return eg_step_tables_fast[l];
+    if (h == 14)
+        return eg_step_tables_fast2[l];
+    return h ? at15 : eg_step_table0;
 }
-
-#if 0
-static uint8_t *get_attack_step_table(SLOT_RENDER *slot) {
-    int index = slot->eg_rate_l;
-    uint32_t hm1 = (slot->eg_rate_h - 1);
-    if (hm1 < 12) {
-        index += ST_NORMAL;
-    } else if (hm1 >= 14) {
-        // 0 and 15
-        index = ST_ZERO;
-    } else if (hm1 == 12) {
-        index += ST_FAST;
-    } else {
-        index += ST_FAST2;
-    }
-    return eg_step[index];
-}
-
-// note this is the same as attack except for 15 => ST_FOUR
-static uint8_t *get_decay_step_table(SLOT_RENDER *slot) {
-    uint32_t hm1 = (slot->eg_rate_h - 1);
-    int index = slot->eg_rate_l;
-    if (hm1 < 12) {
-        index += ST_NORMAL;
-    } else if (hm1 >= 14) {
-        index = hm1 == 14 ? ST_FOUR : ST_ZERO;
-    } else if (hm1 == 12) {
-        index += ST_FAST;
-    } else {
-        index += ST_FAST2;
-    }
-    return eg_step[index];
-}
-#else
-static uint8_t *get_attack_step_table(SLOT_RENDER *slot) {
-    switch (slot->eg_rate_h) {
-        case 13:
-            return eg_step_tables_fast[slot->eg_rate_l];
-        case 14:
-            return eg_step_tables_fast2[slot->eg_rate_l];
-        case 0:
-        case 15:
-            return eg_step_table0;
-        default:
-            return eg_step_tables[slot->eg_rate_l];
-    }
-}
-
-static uint8_t *get_decay_step_table(SLOT_RENDER *slot) {
-    switch (slot->eg_rate_h) {
-        case 0:
-            return eg_step_table0;
-        case 13:
-            return eg_step_tables_fast[slot->eg_rate_l];
-        case 14:
-            return eg_step_tables_fast2[slot->eg_rate_l];
-        case 15:
-            return eg_step_table4;
-        default:
-            return eg_step_tables[slot->eg_rate_l];
-    }
-}
-#endif
 
 template <int EG_STATE> int get_parameter_rate(SLOT_RENDER *slot) {
     switch (EG_STATE) {
@@ -287,7 +215,7 @@ template <int EG_STATE> int get_parameter_rate(SLOT_RENDER *slot) {
     }
 }
 
-template <int EG_STATE> void commit_slot_update_eg_only(SLOT_RENDER *slot) {
+template <int EG_STATE> __attribute__((noinline)) void commit_slot_update_eg_only(SLOT_RENDER *slot) {
     int p_rate = get_parameter_rate<EG_STATE>(slot);
 
     if (p_rate == 0) {
@@ -305,359 +233,184 @@ template <int EG_STATE> void commit_slot_update_eg_only(SLOT_RENDER *slot) {
     }
 }
 
-template<bool PM> uint32_t advance_phase(SLOT_RENDER *slot, uint32_t &pm_phase) {
-    int8_t pm = 0;
-    if (PM) {
-#if !PICO_ON_DEVICE
-        // todo if we do this with interpolator, then we can just skip the if
-        // todo PM_DPHASE == 512
-        pm_phase = (pm_phase + PM_DPHASE) & (PM_DP_WIDTH - 1);
-        pm = slot->efix_pm_table[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
+/*
+ * frank-dos: one loop for all sixteen kinds of slot (they were a template's
+ * copies, 19 KB that core 1 ran from the flash: the XIP cache is 16 KB, and
+ * the emulated CPU lost a third of its speed to any music).
+ *
+ * Between two steps of the envelope and of the vibrato's table a slot's
+ * level and pitch are constant: such a run of samples is a short loop. The
+ * samples are the old loops', bit for bit (tools/opltest).
+ */
+enum { MOD_NOFB, MOD_FB, CAR_ALG0, CAR_ALG1 };
+
+static INLINE __attribute__((always_inline)) int32_t calc_sample(const uint16_t *wav_or, uint32_t index, uint32_t level) {
+    const uint32_t att = (wav_or[(index >> (PG_BITS - 2)) & 3] | logsin_table[index & (PG_WIDTH / 2 - 1)]) + level;
+    const uint32_t shift = (att >> 8) & 127;
+    const int32_t res = shift > 11 ? 0 : exp_table[att & 0xff] >> shift;
+    if (!res)
+        return 0;
+#if EMU8950_LINEAR_NEG_NOT_NOT
+    return ((att & 0x8000) ? -res : res) * 2;
 #else
-        interp1->add_raw[1] = 1;
-//        printf("%08x %08x\n", interp1->accum[1], interp1->peek[1]);
-        pm = *(int8_t *)interp1->peek[1];
-#endif
-    }
-#if !PICO_ON_DEVICE
-    slot->pg_phase += slot->efix_pg_pm_x_fnum3ff + pm * slot->efix_pg_phase_multiplier;
-#if EMU8950_NIT_PICKS
-    slot->pg_phase &= (DP_WIDTH - 1) * 2; // note the clear bottom bit is just for exact compatability for comparison with original code
-#else
-    slot->pg_phase &= (DP_WIDTH * 2 - 1); // should be quicker on ARM
-#endif
-    return slot->pg_phase >> (DP_BASE_BITS + 1);
-#else
-    static_assert(((DP_WIDTH * 2 - 1) >> (DP_BASE_BITS + 1)) == (1 << PG_BITS) -1, "");
-    // pg_phase += pm * slot->efix_pg_phase_multiplier
-    if (pm) {
-        interp1->add_raw[0] = pm * slot->efix_pg_phase_multiplier;
-    }
-    interp1->add_raw[0] = interp1->base[0];
-    // tmp =  slot->pg_phase >> (DP_BASE_BITS + 1) & ((1 << PG_BITS) - 1);
-    // slot->pg_phase += slot->efix_pg_pm_x_fnum3ff
-    // return tmp;
-    return interp1->add_raw[0];
+    return ((att & 0x8000) ? ~res : res) * 2;
 #endif
 }
 
-template<bool PM> void mod_am1_fb1_fn(SLOT_RENDER *slot, uint32_t& pm_phase, uint32_t s) {
-    int16_t fm = (slot->output[1] + slot->output[0]) >> slot->nine_minus_FB;
-    slot->output[1] = slot->output[0];
-    uint32_t pg_out = advance_phase<PM>(slot, pm_phase);
-    slot->mod_buffer[s] = slot->output[0] = calc_sample(slot, pg_out + fm, slot->lfo_am_buffer_lsl3[s]);
+/* the slot's samples s to e - 1 (s < e), its envelope the same for all */
+static SYNTH_FN void slot_samples(SLOT_RENDER *slot, unsigned kind, uint32_t s, uint32_t e, uint32_t pm_phase) {
+    const uint16_t *const wav_or = wav_or_table_lookup[slot->patch->WS & 3];
+    const uint8_t *const am = slot->lfo_am_buffer_lsl3;
+    const uint32_t am_mask = slot->patch->AM ? 0xff : 0;
+    const uint32_t level = slot->eg_out_tll_lsl3;
+    int16_t *const mod = slot->mod_buffer;
+    int32_t *const buf = slot->buffer;
+    uint32_t phase = slot->pg_phase;
+    do {
+        uint32_t step = slot->efix_pg_pm_x_fnum3ff, end = e;
+        if (slot->patch->PM) {
+            const int8_t *const t = (slot->pm_mode ? pm_table : pm_table_half)[(slot->fnum >> 7) & 7];
+            const uint32_t at = pm_phase + s + 1, left = (1u << (PM_DP_BITS - PM_PG_BITS)) - (at & ((1u << (PM_DP_BITS - PM_PG_BITS)) - 1));
+            step += t[(at >> (PM_DP_BITS - PM_PG_BITS)) & (PM_PG_WIDTH - 1)] * slot->efix_pg_phase_multiplier;
+            if (left < end - s)
+                end = s + left;
+        }
+#define NEXT_PHASE ((phase += step) >> (DP_BASE_BITS + 1))
+#define LEVEL (level + (am[s] & am_mask))
+        if (kind == MOD_FB) {
+            const unsigned sh = slot->nine_minus_FB;
+            int32_t o0 = slot->output[0], o1 = slot->output[1];
+            for (; s < end; s++) {
+                const int16_t fm = (int16_t)((o1 + o0) >> sh);
+                o1 = o0;
+                mod[s] = (int16_t)(o0 = calc_sample(wav_or, NEXT_PHASE + fm, LEVEL));
+            }
+            slot->output[0] = o0;
+            slot->output[1] = o1;
+        } else if (kind == MOD_NOFB) {
+            for (; s < end; s++)
+                mod[s] = (int16_t)calc_sample(wav_or, NEXT_PHASE, LEVEL);
+        } else if (kind == CAR_ALG0) {
+            for (; s < end; s++)
+                buf[s] += calc_sample(wav_or, NEXT_PHASE + mod[s], LEVEL);
+        } else {
+            for (; s < end; s++)
+                buf[s] += calc_sample(wav_or, NEXT_PHASE, LEVEL) + mod[s];
+        }
+#undef NEXT_PHASE
+#undef LEVEL
+    } while (s < e);
+    slot->pg_phase = phase;
 }
 
-template<bool PM> void mod_am1_fb0_fn(SLOT_RENDER *slot, uint32_t& pm_phase, uint32_t s) {
-    uint32_t pg_out = advance_phase<PM>(slot, pm_phase);
-    slot->mod_buffer[s] = calc_sample(slot, pg_out, slot->lfo_am_buffer_lsl3[s]);
-}
-
-template <bool PM> void mod_am0_fb1_fn(SLOT_RENDER *slot, uint32_t& pm_phase, uint32_t s) {
-    int16_t fm = (slot->output[1] + slot->output[0]) >> slot->nine_minus_FB;
-    slot->output[1] = slot->output[0];
-    uint32_t pg_out = advance_phase<PM>(slot, pm_phase);
-
-    slot->mod_buffer[s] = slot->output[0] = calc_sample(slot, pg_out + fm, 0);
-}
-
-template <bool PM> void mod_am0_fb0_fn(SLOT_RENDER *slot, uint32_t& pm_phase, uint32_t s) {
-    uint32_t pg_out = advance_phase<PM>(slot, pm_phase);
-    slot->mod_buffer[s] = calc_sample(slot, pg_out, 0);
-
-}
-
-template <bool PM> void alg0_am1_fn(SLOT_RENDER *slot, uint32_t& pm_phase, uint32_t s) {
-    // todo is this masking realy necessary; i doubt it. .. seems to be always even anyway
-//        int32_t fm = 2 * (opl->mod_buffer[s] >> 1);
-    int32_t fm = slot->mod_buffer[s];
-    uint32_t pg_out = advance_phase<PM>(slot, pm_phase);
-    int32_t val = calc_sample(slot, pg_out + fm, slot->lfo_am_buffer_lsl3[s]);
-    slot->buffer[s] += val;
-}
-
-template <bool PM> void alg0_am0_fn(SLOT_RENDER *slot, uint32_t& pm_phase, uint32_t s) {
-    // todo could reset these when we start a new note
-//    slot->output[1] = slot->output[0];
-
-    // todo is this masking realy necessary; i doubt it. .. seems to be always even anyway
-//        int32_t fm = 2 * (opl->mod_buffer[s] >> 1);
-    int32_t fm = slot->mod_buffer[s];
-
-    uint32_t pg_out = advance_phase<PM>(slot, pm_phase);
-    int32_t val = calc_sample(slot, pg_out + fm, 0);
-    slot->buffer[s] += val;
-}
-
-
-template <bool PM> void alg1_am1_fn(SLOT_RENDER *slot, uint32_t& pm_phase, uint32_t s) {
-    uint32_t pg_out = advance_phase<PM>(slot, pm_phase);
-    int16_t val = calc_sample(slot, pg_out, slot->lfo_am_buffer_lsl3[s]);
-    slot->buffer[s] += val + slot->mod_buffer[s];
-}
-
-template <bool PM> void alg1_am0_fn(SLOT_RENDER *slot, uint32_t& pm_phase, uint32_t s) {
-    uint32_t pg_out = advance_phase<PM>(slot, pm_phase);
-    int16_t val = calc_sample(slot, pg_out, 0);
-    slot->buffer[s] += val + slot->mod_buffer[s];
-}
-
-#if PICO_ON_DEVICE
-extern "C" uint32_t test_slot_asm(SLOT_RENDER *slot, uint32_t nsamples, uint32_t eg_counter, uint fn);
-#endif
-
-template <int F_NUM, typename F> uint32_t slot_envelope_loop(F&& fn, SLOT_RENDER *slot, uint32_t nsamples, uint32_t eg_counter, uint32_t pm_phase) {
+static SYNTH_FN uint32_t slot_envelope_loop(unsigned kind, SLOT_RENDER *slot, uint32_t nsamples, uint32_t eg_counter, uint32_t pm_phase) {
+    static_assert(PM_DPHASE == 1, "");
     // factored out as it is constant per call
     slot->efix_pg_phase_multiplier = ml_table[slot->patch->ML] << slot->blk;
-    uint32_t efix_pg_pm_x_fnum3ff = (slot->fnum & 0x3ff) * slot->efix_pg_phase_multiplier;
-    // pm = pm_table[(slot->fnum >> 7) & 7][pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
-    // pm >>= (slot->pm_mode ? 0 : 1);
-    int8_t *efix_pm_table = slot->pm_mode ? pm_table[(slot->fnum >> 7) & 7] :
-                          pm_table_half[(slot->fnum >> 7) & 7];
-#if !PICO_ON_DEVICE
-    slot->wav_or_table = wav_or_table_lookup[slot->patch->WS & 3];
-    slot->logsin_table = logsin_table;
-    slot->efix_pg_pm_x_fnum3ff = efix_pg_pm_x_fnum3ff;
-    slot->efix_pm_table = efix_pm_table;
-#else
-    // note that index is pre-doubled
-    // wave_table[(index >> (PG_BITS - 2)) & 3]
-    interp_config c = interp_default_config();
-    interp_config_set_shift(&c, PG_BITS - 2);
-    interp_config_set_mask(&c, 1, 2);
-    interp_set_config(interp0, 0, &c);
-    interp0->base[0] = (uintptr_t)wav_or_table_lookup[slot->patch->WS & 3];
-    c = interp_default_config();
-    interp_config_set_cross_input(&c, true);
-    interp_config_set_mask(&c, 1, PG_BITS - 1);
-    interp_set_config(interp0, 1, &c);
-    // logsin_table[(index & (PG_WIDTH / 2 - 1))];
-    interp0->base[1] = (uintptr_t)logsin_table;
-
-    // return slot->pg_phase >> (DP_BASE_BITS + 1) & ((1 << PG_BITS) - 1);
-    // post increment with
-    c = interp_default_config();
-    interp_config_set_add_raw(&c, true);
-    interp_config_set_shift(&c, DP_BASE_BITS + 1);
-    interp_config_set_mask(&c, 0, PG_BITS - 1);
-    interp_set_config(interp1, 0, &c);
-    slot->efix_pg_pm_x_fnum3ff = efix_pg_pm_x_fnum3ff;
-    interp1->base[0] = efix_pg_pm_x_fnum3ff;
-    interp1->accum[0] = slot->pg_phase;
-
-    c = interp_default_config();
-    static_assert(PM_DPHASE == 1, ""); // better for everyone!
-    // pm_phase = (pm_phase + PM_DPHASE) & (PM_DP_WIDTH - 1);
-    // pm = slot->efix_pm_table[pm_phase >> (PM_DP_BITS - PM_PG_BITS)];
-    interp_config_set_shift(&c, PM_DP_BITS - PM_PG_BITS);
-    interp_config_set_mask(&c, 0, PM_PG_BITS - 1);
-    interp_set_config(interp1, 1, &c);
-    interp1->base[1] = (uintptr_t)efix_pm_table;
-    interp1->accum[1] = pm_phase;
-    // we lookup in the lfo_am_buffer_lsl3 at inter0->base[2] + sample_ptr_in_mod_buffer / 2 for mod
-    //                                  or at inter0->base[2] + sample_ptr_in_buffer / 4
-    if (F_NUM <8) {
-        interp0->base[2] = (uintptr_t)slot->lfo_am_buffer_lsl3 - ((uintptr_t)slot->mod_buffer) / 2;
-    } else {
-        interp0->base[2] = (uintptr_t)slot->lfo_am_buffer_lsl3 - ((uintptr_t)slot->buffer) / 4;
-    }
-    interp1->base[2] = slot->efix_pg_phase_multiplier;
-#endif
+    slot->efix_pg_pm_x_fnum3ff = (slot->fnum & 0x3ff) * slot->efix_pg_phase_multiplier;
     uint32_t s = 0;
-    uint32_t nsamples_bak = nsamples;
-    slot->eg_out_tll_lsl3 = std::min(EG_MAX/*EG_MUTE*/, slot->eg_out + slot->tll) << 3; // note EG_MAX not EG_MUTE to avoid overflow check later
-
-#if PICO_ON_DEVICE && EMU8950_ASM
-    // we lookup in mod_buffer at buffer_mod_buffer_offset + sample_ptr_in_buffer / 2
-    slot->buffer_mod_buffer_offset = (uintptr_t)slot->mod_buffer - ((uintptr_t)slot->buffer) / 2;
-    s = test_slot_asm(slot, nsamples, eg_counter, F_NUM);
-    slot->pg_phase = interp1->accum[0];
-    return s;
-#endif
-    // todo eg_rate_h == 0 ...
-    // todo prate == 0 ?
+#define SET_LEVEL() (slot->eg_out_tll_lsl3 = std::min(EG_MAX/*EG_MUTE*/, slot->eg_out + slot->tll) << 3) /* note EG_MAX not EG_MUTE to avoid overflow check later */
+#define ONE() (slot_samples(slot, kind, s, s + 1, pm_phase), s++)
+/* the samples up to the envelope's next step: ++eg_counter & mask is 0 there */
+#define UP_TO_STEP(mask) { \
+        const uint32_t n = std::min((mask) - (eg_counter & (mask)), nsamples - s); \
+        if (n) \
+            slot_samples(slot, kind, s, s + n, pm_phase); \
+        s += n; \
+        eg_counter += n; \
+        if (s >= nsamples) \
+            break; \
+        eg_counter++; \
+    }
+    SET_LEVEL();
     if (slot->eg_state == ATTACK) {
         // note we roll eg_rate_h > 0 check which is (was) always paired with (eg_counter++ && eg_shift_mask) == 0
         // and guarantee that eg_counter is never zero because bit 31-30 area always set to 10 on entry
-        uint32_t eg_shift_mask = slot->eg_rate_h > 0 ? (1 << slot->eg_shift) - 1 : 0xffffffff;
-        uint8_t *eg_step_table = get_attack_step_table(slot);
-
-        // this original code did something like this every loop
-        //
-        //    if ((++eg_counter & eg_shift_mask) == 0 && 0 < slot->eg_out)) {
-        //        // update eg_out etc.
-        //    }
-        //    if (!eg_out) {
-        //        // enter decay next time
-        //    }
-        //
-        // since eg_out can only change as a result of the if, we do
-        //
-        // a) before the loop
-        //
-        //    if (!eg_out) {
-        //       eg_counter++;
-        //       // enter decay next time
-        //    }
-        //
-        // b) inside the loop
-        //
-        //    if ((++eg_counter & eg_shift_mask) == 0) {
-        //        // update eg_out etc.
-        //        if (!eg_out) {
-        //            // enter decay next time
-        //        }
-        //    }
+        const uint32_t eg_shift_mask = slot->eg_rate_h > 0 ? (1u << slot->eg_shift) - 1 : 0xffffffff;
+        const uint8_t *const eg_step_table = get_step_table(slot, eg_step_table0);
         if (slot->eg_out == 0) {
             // straight into decay
             eg_counter++;
             slot->eg_state = DECAY;
             commit_slot_update_eg_only<DECAY>(slot);
-            fn(slot, pm_phase, s++);
+            ONE();
         } else {
-            for (; s < nsamples; s++) {
-#if DUMPO
-                if (hack_ch == 17 && s == 12) breako();
-#endif
-                if (unlikely((++eg_counter & eg_shift_mask) == 0)) [[unlikely]] {
-                    uint8_t step = eg_step_table[(eg_counter >> slot->eg_shift) & 7];
-                    slot->eg_out += (~slot->eg_out * step) >> 3;
-                    slot->eg_out_tll_lsl3 = std::min(EG_MAX/*EG_MUTE*/, slot->eg_out + slot->tll) << 3; // note EG_MAX not EG_MUTE to avoid overflow check later
-                    if (unlikely(slot->eg_out == 0) ) [[unlikely]] {
-                        slot->eg_state = DECAY;
-                        commit_slot_update_eg_only<DECAY>(slot);
-                        nsamples = s;
-                    }
+            while (s < nsamples) {
+                UP_TO_STEP(eg_shift_mask);
+                const uint8_t step = eg_step_table[(eg_counter >> slot->eg_shift) & 7];
+                slot->eg_out += (~slot->eg_out * step) >> 3;
+                SET_LEVEL();
+                if (slot->eg_out == 0) {
+                    slot->eg_state = DECAY;
+                    commit_slot_update_eg_only<DECAY>(slot);
+                    ONE();
+                    break;
                 }
-                fn(slot, pm_phase, s);
+                ONE();
             }
         }
     }
     if (slot->eg_state == DECAY) {
-        nsamples = nsamples_bak;
-        // todo if note ends we can stop early
-        uint32_t eg_shift_mask = slot->eg_rate_h > 0 ? (1 << slot->eg_shift) - 1 : 0xffffffff;
-        uint8_t *eg_step_table = get_decay_step_table(slot);
+        const uint32_t eg_shift_mask = slot->eg_rate_h > 0 ? (1u << slot->eg_shift) - 1 : 0xffffffff;
+        const uint8_t *const eg_step_table = get_step_table(slot, eg_step_table4);
         // the original code checked for sustain every loop, however we have move it inside the once per 1<<eg_shift_mask check
         // so we must check it here outside the sample loop unless the first iteration of the sample loop would check it because of the
         // value of eg_counter
-        if (!(((eg_counter+1) & eg_shift_mask) == 0) &&
-            ((slot->patch->SL != 15) && (slot->eg_out >> 4) == slot->patch->SL)) {
+        if (((eg_counter + 1) & eg_shift_mask) && slot->patch->SL != 15 && (slot->eg_out >> 4) == slot->patch->SL) {
             if (s < nsamples) {
-                // because we have moved the second line of the test above into the per !(++eg_coiunter & eg_shift_maask))
-                // test below, we have to half unroll the first loop
                 slot->eg_state = SUSTAIN;
                 eg_counter++;
                 commit_slot_update_eg_only<SUSTAIN>(slot);
-                fn(slot, pm_phase, s++);
+                ONE();
             }
         } else {
-            for (; s < nsamples; s++) {
-                if (unlikely((++eg_counter & eg_shift_mask) == 0)) [[unlikely]] {
-                    slot->eg_out = static_cast<int16_t>(std::min(EG_MUTE, slot->eg_out + (int) eg_step_table[
-                            (eg_counter >> slot->eg_shift) & 7]));
-                    slot->eg_out_tll_lsl3 = std::min(EG_MAX/*EG_MUTE*/, slot->eg_out + slot->tll) << 3; // note EG_MAX not EG_MUTE to avoid overflow check later
-                    // todo check for decay to zero
-                    if (unlikely((slot->patch->SL != 15) && (slot->eg_out >> 4) == slot->patch->SL)) [[unlikely]] {
-                        slot->eg_state = SUSTAIN;
-                        commit_slot_update_eg_only<SUSTAIN>(slot);
-                        nsamples = s;
-#if EMU8950_LINEAR_END_OF_NOTE_OPTIMIZATION
-                    } else if (slot->eg_out == EG_MUTE) {
-                        // we have decayed to zero, so give up
-                        nsamples = s;
-#endif
-                    }
+            while (s < nsamples) {
+                UP_TO_STEP(eg_shift_mask);
+                slot->eg_out = static_cast<int16_t>(std::min(EG_MUTE, slot->eg_out + (int) eg_step_table[(eg_counter >> slot->eg_shift) & 7]));
+                SET_LEVEL();
+                if (slot->patch->SL != 15 && (slot->eg_out >> 4) == slot->patch->SL) {
+                    slot->eg_state = SUSTAIN;
+                    commit_slot_update_eg_only<SUSTAIN>(slot);
+                    ONE();
+                    break;
                 }
-                fn(slot, pm_phase, s);
+                ONE();
+#if EMU8950_LINEAR_END_OF_NOTE_OPTIMIZATION
+                if (slot->eg_out == EG_MUTE)
+                    break;      // we have decayed to zero, so give up
+#endif
             }
         }
     }
     if (slot->eg_state == SUSTAIN || slot->eg_state == RELEASE) {
-        nsamples = nsamples_bak;
-        // todo if note ends we can stop early
-        uint32_t eg_shift_mask = slot->eg_rate_h > 0 ? (1 << slot->eg_shift) - 1 : 0xffffffff;
-        uint8_t *eg_step_table = get_decay_step_table(slot);
-        for (; s < nsamples; s++) {
-            if (unlikely((++eg_counter & eg_shift_mask) == 0)) [[unlikely]] {
-                slot->eg_out = static_cast<int16_t>(std::min(EG_MUTE, slot->eg_out + (int)eg_step_table[(eg_counter >> slot->eg_shift)&7]));
+        const uint32_t eg_shift_mask = slot->eg_rate_h > 0 ? (1u << slot->eg_shift) - 1 : 0xffffffff;
+        const uint8_t *const eg_step_table = get_step_table(slot, eg_step_table4);
+        while (s < nsamples) {
+            UP_TO_STEP(eg_shift_mask);
+            slot->eg_out = static_cast<int16_t>(std::min(EG_MUTE, slot->eg_out + (int) eg_step_table[(eg_counter >> slot->eg_shift) & 7]));
+            SET_LEVEL();
+            ONE();
 #if EMU8950_LINEAR_END_OF_NOTE_OPTIMIZATION
-                if (slot->eg_out == EG_MUTE) {
-                    // we have decayed to zero, so give up
-                    nsamples = s;
-                }
+            if (slot->eg_out == EG_MUTE)
+                break;          // we have decayed to zero, so give up
 #endif
-                slot->eg_out_tll_lsl3 = std::min(EG_MAX/*EG_MUTE*/, slot->eg_out + slot->tll) << 3; // note EG_MAX not EG_MUTE to avoid overflow check later
-            }
-            fn(slot, pm_phase, s);
         }
     }
-#if PICO_ON_DEVICE
-    slot->pg_phase = interp1->accum[0];
-#endif
-    // not necessary for correctness
-    //#if EMU8950_NIT_PICKS
-    //    slot->pg_phase &= (DP_WIDTH - 1) * 2;
-    //#endif
     return s;
 }
 
 typedef void OPL;
 
-template<bool PM> uint32_t slot_mod_linear(OPL *opl, SLOT_RENDER *slot, uint32_t nsamples, uint32_t eg_counter, uint32_t pm_phase) {
-    if (slot->patch->AM) {
-        if (slot->patch->FB) {
-            slot->nine_minus_FB = 9 - slot->patch->FB;
-            return slot_envelope_loop<6+PM>(mod_am1_fb1_fn<PM>, slot, nsamples, eg_counter, pm_phase);
-        } else {
-            return slot_envelope_loop<2+PM>(mod_am1_fb0_fn<PM>, slot, nsamples, eg_counter, pm_phase);
-        }
-    } else {
-        if (slot->patch->FB) {
-            slot->nine_minus_FB = 9 - slot->patch->FB;
-            return slot_envelope_loop<4+PM>(mod_am0_fb1_fn<PM>, slot, nsamples, eg_counter, pm_phase);
-        } else {
-            return slot_envelope_loop<0+PM>(mod_am0_fb0_fn<PM>, slot, nsamples, eg_counter, pm_phase);
-        }
-    }
+extern "C" SYNTH_FN uint32_t slot_mod_linear(OPL *opl, SLOT_RENDER *slot, uint32_t nsamples, uint32_t eg_counter, uint32_t pm_phase) {
+    slot->nine_minus_FB = 9 - slot->patch->FB;
+    return slot_envelope_loop(slot->patch->FB ? MOD_FB : MOD_NOFB, slot, nsamples, eg_counter, pm_phase);
 }
 
-extern "C" uint32_t slot_mod_linear(OPL *opl, SLOT_RENDER *slot, uint32_t nsamples, uint32_t eg_counter, uint32_t pm_phase) {
-    if (slot->patch->PM)
-        return slot_mod_linear<true>(opl, slot, nsamples, eg_counter, pm_phase);
-    else
-        return slot_mod_linear<false>(opl, slot, nsamples, eg_counter, pm_phase);
+extern "C" SYNTH_FN uint32_t slot_car_linear_alg0(OPL *opl, SLOT_RENDER *slot, uint32_t nsamples, uint32_t eg_counter, uint32_t pm_phase) {
+    return slot_envelope_loop(CAR_ALG0, slot, nsamples, eg_counter, pm_phase);
 }
 
-template<bool PM> uint32_t slot_car_linear_alg0(OPL *opl, SLOT_RENDER *slot, uint32_t nsamples, uint32_t eg_counter, uint32_t pm_phase) {
-    if (slot->patch->AM) {
-        return slot_envelope_loop<10+PM>(alg0_am1_fn<PM>, slot, nsamples, eg_counter, pm_phase);
-    } else {
-        return slot_envelope_loop<8+PM>(alg0_am0_fn<PM>, slot, nsamples, eg_counter, pm_phase);
-    }
-}
-
-extern "C" uint32_t slot_car_linear_alg0(OPL *opl, SLOT_RENDER *slot, uint32_t nsamples, uint32_t eg_counter, uint32_t pm_phase) {
-    if (slot->patch->PM)
-        return slot_car_linear_alg0<true>(opl, slot, nsamples, eg_counter, pm_phase);
-    else
-        return slot_car_linear_alg0<false>(opl, slot, nsamples, eg_counter, pm_phase);
-}
-
-template<bool PM> uint32_t slot_car_linear_alg1(OPL *opl, SLOT_RENDER *slot, uint32_t nsamples, uint32_t eg_counter, uint32_t pm_phase) {
-
-    if (slot->patch->AM) {
-        return slot_envelope_loop<14+PM>(alg1_am1_fn<PM>, slot, nsamples, eg_counter, pm_phase);
-    } else {
-        return slot_envelope_loop<12+PM>(alg1_am0_fn<PM>, slot, nsamples, eg_counter, pm_phase);
-    }
-}
-
-
-extern "C" uint32_t slot_car_linear_alg1(OPL *opl, SLOT_RENDER *slot, uint32_t nsamples, uint32_t eg_counter, uint32_t pm_phase) {
-    if (slot->patch->PM)
-        return slot_car_linear_alg1<true>(opl, slot, nsamples, eg_counter, pm_phase);
-    else
-        return slot_car_linear_alg1<false>(opl, slot, nsamples, eg_counter, pm_phase);
+extern "C" SYNTH_FN uint32_t slot_car_linear_alg1(OPL *opl, SLOT_RENDER *slot, uint32_t nsamples, uint32_t eg_counter, uint32_t pm_phase) {
+    return slot_envelope_loop(CAR_ALG1, slot, nsamples, eg_counter, pm_phase);
 }
 #endif

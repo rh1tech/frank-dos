@@ -27,7 +27,7 @@ extern uint32_t ps_hist[PS_BUCKETS];
 #define PS_FSHIFT  11                   /* 2 KB buckets = 4 KB histogram */
 #endif
 #define PS_FBUCKETS (PS_FSPAN >> PS_FSHIFT)
-extern uint32_t ps_fhist[PS_FBUCKETS];
+extern uint16_t ps_fhist[PS_FBUCKETS];
 void ps_report(int top);                /* the console's ~C ps~ (~C ps0~: from zero) */
 void ps_clear(void);
 void ps_greport(int top);               /* the guest's CS:IP (~C gps~) */

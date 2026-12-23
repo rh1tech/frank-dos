@@ -1218,14 +1218,15 @@ static int write_audio (SB16State *s, int nchan, int dma_pos,
             to_copy = sizeof (tmpbuf);
         }
 
-        copied = i8257_dma_read_memory(isa_dma, nchan, tmpbuf, dma_pos, to_copy);
-
+        /* (what there is room for, before it is read: the ring is full most
+         * of the time, and its bytes were read again at every step) */
         unsigned int len = AUDIO_BUF_LEN - (s->audio_q - s->audio_p);
         if (len > AUDIO_BUF_LEN)
             len = 0;
-        if (copied < len)
-            len = copied;
+        if (to_copy < len)
+            len = to_copy;
         if (len) {
+            i8257_dma_read_memory(isa_dma, nchan, tmpbuf, dma_pos, len);
             unsigned int q = s->audio_q % AUDIO_BUF_LEN;
             if (q + len < AUDIO_BUF_LEN) {
                 memcpy(s->audio_buf + q, tmpbuf, len);

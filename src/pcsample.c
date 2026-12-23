@@ -39,12 +39,14 @@
  * granularity covers it with room to spare for 16 KB of counters. */
 /* (frank-dos: in PSRAM, with the kernel's data: the SRAM heap has no 12 KB to spare) */
 uint32_t ps_hist[PS_BUCKETS] __attribute__((section(".psram_bss")));
-uint32_t ps_fhist[PS_FBUCKETS] __attribute__((section(".psram_bss")));
+uint16_t ps_fhist[PS_FBUCKETS] __attribute__((section(".psram_bss")));
 /* frank-dos: the guest's CS:IP too, in real mode, by 256-byte block of
  * the first MB (~C gps~; cpu->ip is the instruction's own in cpu_exec1,
  * jit=0: the fast loops update it only when they leave). 16-bit counts,
  * saturating: 8 KB of the kernel's 64 KB PSRAM section. */
-#define PS_GSHIFT 8
+#ifndef PS_GSHIFT
+#define PS_GSHIFT (PS_FSHIFT < 11 ? 14 : 8)  /* (fine flash buckets: no room for both) */
+#endif
 #define PS_GBUCKETS (0x100000u >> PS_GSHIFT)
 uint16_t ps_ghist[PS_GBUCKETS] __attribute__((section(".psram_bss")));
 volatile uint32_t ps_total __attribute__((used));
@@ -177,8 +179,11 @@ void ps_greport(int top) {
 
 /* the hottest buckets, SRAM and flash together: "ps ADDR COUNT" lines, the
  * addresses for addr2line / nm against the ELF */
+extern void xj_who(uint32_t at, uint32_t n) __attribute__((weak));
+#define ps_who xj_who
 void ps_report(int top) {
-    static uint8_t taken_r[PS_BUCKETS / 8], taken_f[PS_FBUCKETS / 8];
+    static uint8_t taken_r[PS_BUCKETS / 8];
+    static uint8_t taken_f[PS_FBUCKETS / 8] __attribute__((section(".psram_bss")));
     memset(taken_r, 0, sizeof taken_r);
     memset(taken_f, 0, sizeof taken_f);
     uint32_t total = ps_total, flash = 0;
@@ -224,8 +229,11 @@ void ps_report(int top) {
             taken_r[bi >> 3] |= 1u << (bi & 7);
             addr = PS_BASE + ((uint32_t)bi << PS_SHIFT);
         }
-        printf("ps %08lx %c %lu %lu.%lu%%\n", (unsigned long)addr, bf ? 'f' : 's', (unsigned long)best,
+        printf("ps %08lx %c %lu %lu.%lu%%", (unsigned long)addr, bf ? 'f' : 's', (unsigned long)best,
                (unsigned long)(best * 100u / (total ? total : 1)), (unsigned long)(best * 1000u / (total ? total : 1) % 10));
+        if (!bf && ps_who)
+            ps_who(addr, 1u << PS_SHIFT);
+        printf("\n");
     }
 }
 #endif /* PC_SAMPLE */

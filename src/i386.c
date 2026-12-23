@@ -5441,6 +5441,18 @@ static bool pmret(CPUI386 *cpu, bool opsz16, int off, bool isiret)
 #pragma pop_macro("F16_E")
 #pragma pop_macro("F16_NEXT")
 #include "xjit/xjit.inc"
+#if PC_SAMPLE && defined(__arm__)
+/* the sampler's: the x86 code of the blocks whose code is in the cache's [at, at + n) */
+void xj_who(uint32_t at, uint32_t n)
+{
+	for (unsigned i = 0; i < xj_nblks; i++) {
+		const uint32_t e = (uint32_t)(uintptr_t)xj_entry(&xj_blks[i]);
+		const uint32_t e2 = i + 1 < xj_nblks ? (uint32_t)(uintptr_t)xj_entry(&xj_blks[i + 1]) : e + 256;
+		if (e < at + n && e2 > at && xj_blks[i].ninsn && xj_blks[i].mode != XJ_DEAD)
+			printf(" %lx(%u)", (unsigned long)xj_blks[i].lin, xj_blks[i].ninsn);
+	}
+}
+#endif
 
 static void cpu_exception(CPUI386 *cpu);
 

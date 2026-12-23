@@ -306,3 +306,19 @@ The whole demo with the last: 3863 gametics in 4001 realtics, **33.8 fps**. In p
 - The code cache is 4 KB smaller, for the boot's heap (37 KB at least). DOOM813H went from 43.0 to 41.5 and Doom 286 from 27.0 to 26.8 in the same build; which change did it wasn't looked at.
 - The far blocks' veneers stopped at the first missing stub, so blocks in PSRAM jumped into nothing once there were more stubs. cpubench with `-DXJ_FAR_TEST` in mode 1 finds it (100 of 100 cases differ; 0 of 200 now).
 - Checked: 34 of 34 hashed frames are the host interpreter's; the fuzzer's modes 1 to 4 differ in no case.
+
+### With sound (2026-12-23)
+
+Sound Blaster effects and music (220h, IRQ 5, DMA 1; `snd_musicdevice 3`), the sidecar recorded the same way.
+
+| page flips a second, by hundreds | 100-200 | 200-300 | 300-400 |
+|---|---|---|---|
+| no sound | 34.49 | 42.12 | 37.57 |
+| with sound, before | 20.71 | 22.27 | 21.17 |
+| the sound card reads only what fits | 21.74 | 23.47 | 22.05 |
+| the same, effects only | 30.64 | 37.00 | 32.98 |
+| and the OPL2 synth in SRAM | 29.09 | 35.09 | 31.20 |
+
+- The synth ran on core 1, but from the flash: sixteen copies of one loop, 19 KB, through the 16 KB XIP cache that the emulated CPU's memory goes through too. Any AdLib music cost the CPU a third of its speed. Now one loop of 3 KB in SRAM renders runs of samples between the envelope's steps (slot_render.cpp); its buffers, 64 samples instead of 1024, pay for it. `sh tools/opltest.sh` hashes 19 M samples of random notes: the old renderer's.
+- `write_audio` read up to 512 bytes through the DMA at every step and kept what the full ring had room for: 4% of the CPU.
+- The PC sampler names the x86 blocks of the code cache's buckets (`~C ps~`); `-DPS_FSHIFT=8 -DPS_FSPAN=0x00140000u` gives 256-byte flash buckets.

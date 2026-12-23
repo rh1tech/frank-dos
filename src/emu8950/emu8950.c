@@ -14,7 +14,9 @@
 #include <string.h>
 #include <assert.h>
 
-#define SAMPLE_BUF_SIZE 1024
+#ifndef SAMPLE_BUF_SIZE
+#define SAMPLE_BUF_SIZE 64      /* (the most asked for at once: adlib.c's ADLIB_RENDER_TILE) */
+#endif
 
 #ifndef INLINE
 #if defined(_MSC_VER)
@@ -118,6 +120,9 @@ static uint16_t logsin_table[LOGSIN_TABLE_SIZE] = {
 /* amplitude lfo table */
 /* The following envelop pattern is verified on real YM2413. */
 /* each element repeates 64 cycles */
+#if PICO_ON_DEVICE
+__attribute__((section(".data.opl")))
+#endif
 static uint8_t am_table[210] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1,  //
                                 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3,  //
                                 4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5,  //
@@ -1686,6 +1691,9 @@ uint32_t __not_in_flash_func(slot_car_linear_alg0)(OPL *opl, OPL_SLOT *slot, uin
 
 static_assert(EMU8950_NO_PERCUSSION_MODE, "");
 // this produces stereo
+#if PICO_ON_DEVICE
+__attribute__((noinline, section(".time_critical.opl")))        /* (core 1's, all the time: slot_render.cpp) */
+#endif
 void OPL_calc_buffer_linear(OPL *opl, int32_t *buffer, uint32_t nsamples) {
     int i;
 #if EMU8950_SLOT_RENDER
