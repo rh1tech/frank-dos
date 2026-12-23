@@ -67,7 +67,7 @@ build-host/frankdos-host -sd DIR -hda hdd1.img -headless -typeat 8 -type 'mapdri
 
 ## .FRK sidecars: programs translated on the Mac
 
-jit=4 translates a block only after it has run 16 times, and its SRAM code cache flushes when full. A sidecar removes the translation for one program: the host runner runs the program, translates every block it reaches the way the board would, and writes the result to `NAME.FRK`. Copied next to `NAME.EXE` on the card, it is read into PSRAM when DOS loads the program. The hottest blocks, by the host's counts, are copied into the SRAM code cache at once and stay there. The others run from PSRAM, where they lie. Doom 286's timedemo on the M2: 19.1 fps without, 26.7 fps with its sidecar.
+jit=4 translates a block only after it has run 16 times, and its SRAM code cache flushes when full. A sidecar removes the translation for one program: the host runner runs the program, translates every block it reaches the way the board would, and writes the result to `NAME.FRK`. Copied next to `NAME.EXE` on the card, it is read into PSRAM when DOS loads the program. The hottest blocks, by the host's counts, are copied into the SRAM code cache at once and stay there. The others run from PSRAM, where they lie. On the M2, with their sidecars and without: DOOM813H (real mode) 43.0 and 26.6 fps, Doom 286 27.6 and about 20 fps.
 
 ```
 tools/frk.py DIR 'cd doom286\rd213{42+12}286 -timedemo demo1\r' D213_286.EXE   # writes DIR/DOOM286/D213_286.FRK
@@ -75,10 +75,10 @@ tools/frk.py DIR 'cd doom286\rd213{42+12}286 -timedemo demo1\r' D213_286.EXE 60 
 ```
 
 - DIR is booted as C:, so the program must be inside it. The script quits once the program has ended. `build-host-frk/frankdos-host -frk OUT [-frkonly NAME]` does the same by hand, and `-frkcheck` reads a program's sidecar as the board would and compares each block with a fresh translation.
-- On the board, set `jit=4` and `frk=1536` (the store in KB, taken off the guest's RAM; Doom 286's sidecar is 975 KB) in `frankdos.ini`. `frk_pin=85` is the share of the code cache kept for the hottest blocks, `frk_hot=2` how often fcore must reach code that is already translated before it enters it. While `frk` is set, programs without a sidecar lose the run-time store of translated blocks (DOS Doom: 17.0 fps, 20.8 without `frk`). `~C frk~` shows what was loaded and used, and the last blocks the sidecar lacked.
+- On the board, set `jit=4` and `frk=1536` (the store in KB, taken off the guest's RAM; Doom 286's sidecar is 975 KB) in `frankdos.ini`. `frk_pin=85` is the share of the code cache kept for the hottest blocks, `frk_hot=2` how often fcore must reach code that is already translated before it enters it. Programs without a sidecar use that memory for the blocks translated at run time. `~C frk~` shows what was loaded and used, and the last blocks the sidecar lacked.
 - A block is used only if its x86 bytes are still the ones the host saw, so a stale or wrong sidecar costs speed, not correctness. A sidecar made by a different build of the translator is refused (its source hash is in the file).
 - The program may load at another segment on the board. The words DOS relocated, and the MOVWs made from them, are patched for the difference. Blocks that copied a relocated word some other way are used only at the host's load segment.
-- Only real-mode code inside the program's memory block is kept. DOS/4GW programs gain nothing yet.
+- Only real-mode code inside the program's memory block is kept: 32-bit programs (DOS/4GW, DJGPP) gain nothing yet.
 
 ## The bench
 

@@ -703,6 +703,17 @@ static uint16_t *xj_mem_stub(xj_buf *b, bool st, bool pm, int seg, int size, uin
 			xe_uxth(b, R0, R4 + XR_SP);
 	}
 	const int A = st ? R1 : R0;             /* the address */
+	if (size == 4 && !ss32 && (stkop == XJ_STK_PUSH || stkop == XJ_STK_POP)) {
+		/* (across the 64 KB edge, where two of 16 bits (xg_stk_pair)
+		 * wrap: cpu_exec1's, from the instruction's start) */
+		xe_dpi(b, DP_ADD, false, R3, A, 3);
+		xe_shi(b, false, R3, R3, SH_LSR, 16);
+		xj_fwd in = xe_fwd(b, FWD_CBZ, R3);
+		xe_movi(b, R2, XF_SMC);
+		xe_ldst(b, LS_STR, R2, R12, XJ_OFF(xj_flag));
+		xe_bw(b, leave);
+		xe_fix(b, in);
+	}
 	const int T = st ? R2 : R3;             /* a scratch for the page-crossing test */
 	xe_ldst(b, LS_LDR, R2, R12, XJ_OFF(seg[seg].base));
 	xe_dpr(b, DP_ADD, false, A, A, R2, SH_LSL, 0);
@@ -1484,6 +1495,28 @@ static struct xj_blk *__attribute__((noinline)) xj_translate_blk(CPUI386 *cpu, u
 		xj_aot_insn(&t, &ins[i], csbase + t.eip, boff, native[i]);
 		boff += ins[i].len;
 #endif
+		if (native[i] && i + 1 < n && native[i + 1] && xg_stk_pair(&t, &ins[i], &ins[i + 1], &ended)) {
+			/* (its code is all the first's: xj_where) */
+#if XJ_AOT
+			xj_aot_insn_done(&t);
+			xj_aot_insn(&t, &ins[i + 1], csbase + t.eip + ins[i].len, boff, true);
+			xj_aot_insn_done(&t);
+			boff += ins[i + 1].len;
+#endif
+			int hw = t.b.p - start;
+			if (hw > 255) {
+				t.b.over = true;
+				break;
+			}
+			meta[i][0] = hw;
+			meta[i][1] = t.meta;
+			t.eip = (t.eip + ins[i].len) & ipmask;
+			i++;
+			meta[i][0] = 0;
+			meta[i][1] = ins[i].len | (t.meta & ~XM_LEN);
+			t.eip = (t.eip + ins[i].len) & ipmask;
+			continue;
+		}
 		if (native[i])
 			ended = xj_emit_insn(&t, &ins[i]);
 		else {

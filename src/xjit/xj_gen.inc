@@ -109,7 +109,7 @@ static bool xj_native_ok(const xj_insn *d, uint16_t mode)
 	case 0x88 ... 0x8b: case 0x8d:
 	case 0x90 ... 0x99:
 	case 0xa0 ... 0xa3: case 0xb0 ... 0xbf:
-	case 0xc9:
+	case 0xc9: case 0xd7:
 	case 0xf5: case 0xf8: case 0xf9: case 0xfc: case 0xfd:
 	case 0x1b6: case 0x1b7: case 0x1be: case 0x1bf:
 		return true;
@@ -1248,27 +1248,90 @@ static void xg_ld_far(xj_tr *t, const xj_insn *d, int osz)
 	xg_ld(t, d->seg, osz);
 }
 
-/* push CS, then the return IP (16 bits each), (E)SP down once both are stored */
+/* rd = the low half of lo, the low half of hi above it (PKHBT) */
+static void xg_pack(xj_tr *t, int rd, int lo, int hi)
+{
+	xe16(&t->b, 0xEAC0 | lo);
+	xe16(&t->b, 0x4000 | rd << 8 | hi);
+}
+
+/* push CS, then the return IP (16 bits each): one store of both */
 static void xg_push_far(xj_tr *t, uint32_t ret)
 {
-	xj_buf *b = &t->b;
-	const bool ss32 = t->mode & 2;
-	xe_ldst(b, LS_LDR, R0, R12, XJ_OFF(seg[XS_CS].sel));
-	xe_dpi(b, DP_SUB, false, R1, RG(XR_SP), 2);
-	if (!ss32)
-		xe_uxth(b, R1, R1);
-	xg_st(t, XS_SS, 16);
-	xe_movi(b, R0, ret);
-	xe_dpi(b, DP_SUB, false, R1, RG(XR_SP), 4);
-	if (!ss32)
-		xe_uxth(b, R1, R1);
-	xg_st(t, XS_SS, 16);
-	if (ss32)
-		xe_dpi(b, DP_SUB, false, RG(XR_SP), RG(XR_SP), 4);
-	else {
-		xe_dpi(b, DP_SUB, false, R0, RG(XR_SP), 4);
-		xe_bfi(b, RG(XR_SP), R0, 0, 16);
+	xe_ldst(&t->b, LS_LDR, R0, R12, XJ_OFF(seg[XS_CS].sel));
+	xe_movi(&t->b, R1, ret);
+	xg_pack(t, R0, R1, R0);
+	xg_push(t, 32);
+}
+
+/* what a 16-bit PUSH or a near CALL pushes: the register that has it in
+ * its low half (-1: not one of these; tmp: for what isn't in one) */
+static int xg_pushed(xj_tr *t, const xj_insn *d, int tmp, uint32_t next, bool emit)
+{
+	int seg;
+	if (d->osz != 2)
+		return -1;
+	switch (d->op) {
+	case 0x50 ... 0x53: case 0x55 ... 0x57:         /* (not SP) */
+		return RG(d->op & 7);
+	case 0x06: case 0x0e: case 0x16: case 0x1e:
+		seg = d->op >> 3;
+		if (emit)
+			xe_ldst(&t->b, LS_LDR, tmp, R12, XJ_OFF(seg[seg].sel));
+		return tmp;
+	case 0x6a:
+		if (emit)
+			xe_movi(&t->b, tmp, (uint32_t)(int8_t)d->imm & 0xffff);
+		return tmp;
+	case 0xe8:
+		if (emit)
+			xe_movi(&t->b, tmp, next & 0xffff);
+		return tmp;
 	}
+	return -1;
+}
+
+static inline bool xg_pop_reg(const xj_insn *d)
+{
+	return d->osz == 2 && d->op >= 0x58 && d->op <= 0x5f && d->op != 0x5c;
+}
+
+/* two instructions of 16 bits on the stack as one access of 32: PUSH PUSH,
+ * PUSH CALL, POP POP, POP RET (false: not such a pair, nothing emitted). All of it is the
+ * first's: left on the way (a write into code), both start again. */
+#ifndef XJ_STK_PAIR
+#define XJ_STK_PAIR 1
+#endif
+static bool xg_stk_pair(xj_tr *t, const xj_insn *a, const xj_insn *c, bool *ended)
+{
+	xj_buf *b = &t->b;
+	if (!XJ_STK_PAIR || (xj_off & (XO_STACK | XO_CALL)))
+		return false;
+	*ended = false;
+	if (a->op != 0xe8 && xg_pushed(t, a, R0, 0, false) >= 0 && xg_pushed(t, c, R1, 0, false) >= 0) {
+		const uint32_t eip = (t->eip + a->len) & t->ipmask, next = (eip + c->len) & t->ipmask;
+		const int hi = xg_pushed(t, a, R0, 0, true), lo = xg_pushed(t, c, R1, next, true);
+		xg_pack(t, R0, lo, hi);
+		xg_push(t, 32);
+		if (c->op == 0xe8) {
+			xj_emit_link(t, xj_target(c, eip, t->ipmask));
+			*ended = true;
+		}
+		return true;
+	}
+	if (xg_pop_reg(a) && (xg_pop_reg(c) || (c->op == 0xc3 && c->osz == 2))) {
+		xg_pop(t, 32, 0);
+		xg_wr(t, a->op & 7, 16, R0);
+		xe_shi(b, false, R0, R0, SH_LSR, 16);
+		if (c->op == 0xc3) {
+			xe_ldst(b, LS_STR, R0, R12, XJ_OFF(next_ip));
+			xj_emit_ind(t);
+			*ended = true;
+		} else
+			xg_wr(t, c->op & 7, 16, R0);
+		return true;
+	}
+	return false;
 }
 
 /* ---- one instruction (true: it ended the block, its exits emitted) ---- */
@@ -1551,6 +1614,17 @@ static bool xj_emit_insn(xj_tr *t, const xj_insn *d)
 		xg_wr(t, d->rm, size, a);
 		return false;
 	}
+	case 0xd7: {            /* XLAT: AL = [DS:(E)BX + AL] */
+		int seg = d->ovr != XS_NONE ? d->ovr : XS_DS;
+		xe_uxtb(b, R0, RG(XR_AX));
+		xe_dpr(b, DP_ADD, false, R0, R0, RG(XR_BX), SH_LSL, 0);
+		t->eam = d->asz == 2 && !(t->mode & 4);         /* (the stub masks it) */
+		if (d->asz == 2 && !t->eam)
+			xe_uxth(b, R0, R0);
+		xg_ld(t, seg, 8);
+		xg_wr(t, XR_AX, 8, R0);
+		return false;
+	}
 	case 0x98:
 		if (osz == 16) {
 			xe_sxtb(b, R0, RG(XR_AX));
@@ -1729,30 +1803,14 @@ static bool xj_emit_insn(xj_tr *t, const xj_insn *d)
 		xe_ldst(b, LS_STR, R0, R12, XJ_OFF(next_ip));
 		xj_emit_ind(t);
 		return true;
-	case 0xca: case 0xcb: {         /* RETF (real mode) */
-		const bool ss32 = t->mode & 2;
-		if (ss32)
-			xe_mov(b, R0, RG(XR_SP));
-		else
-			xe_uxth(b, R0, RG(XR_SP));
-		xg_ld(t, XS_SS, 16);
-		xe_mov(b, R1, R0);
-		xe_dpi(b, DP_ADD, false, R0, RG(XR_SP), 2);
-		if (!ss32)
-			xe_uxth(b, R0, R0);
-		xg_ld(t, XS_SS, 16);
+	case 0xca: case 0xcb:           /* RETF (real mode) */
+		xg_pop(t, 32, d->op == 0xca ? d->imm : 0);      /* (IP, CS above it) */
+		xe_uxth(b, R1, R0);
 		xe_ldst(b, LS_STR, R1, R12, XJ_OFF(next_ip));
-		uint32_t n = 4 + (d->op == 0xca ? d->imm : 0);
-		if (ss32)
-			xe_opi(b, DP_ADD, false, RG(XR_SP), RG(XR_SP), n, R3);
-		else {
-			xe_opi(b, DP_ADD, false, R1, RG(XR_SP), n, R3);
-			xe_bfi(b, RG(XR_SP), R1, 0, 16);
-		}
+		xe_shi(b, false, R0, R0, SH_LSR, 16);
 		xg_rmseg(t, XS_CS);
 		xj_emit_ind(t);
 		return true;
-	}
 	case 0x9a:                      /* CALL ptr16:16 (real mode) */
 		xg_push_far(t, next);
 		xg_movimm(t, R0, d->imm2, 2);

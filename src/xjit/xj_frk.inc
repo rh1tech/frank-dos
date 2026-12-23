@@ -513,12 +513,29 @@ void frk_print(void)
 #if !XJ_AOT
 /* ---- the board ---- */
 
+void xj_l2_set(bool on);
+void xj_l2_init(void *at, uint32_t ring, uint32_t tab);
+
+/* no sidecar in the store: the run-time store's (xj_l2.inc) until one comes */
+static void frk_lend(bool lend)
+{
+	uint32_t ring = 1u << 20;
+	while (ring + ring / 16 > frk_size)
+		ring /= 2;
+	frk_miss = NULL;
+	if (!lend || ring < 128u << 10)
+		xj_l2_set(false);
+	else
+		xj_l2_init(frk_store, ring, ring / 16);
+}
+
 void frk_init(void *store, uint32_t bytes)
 {
 	xj_far_init(store, bytes);              /* (the blocks not pinned run from the store) */
 	frk_store = (uint8_t *)store + XJ_FAR_VENEERS;
 	frk_size = bytes - XJ_FAR_VENEERS;
 	frk_n = 0;
+	frk_lend(true);
 }
 
 bool frk_wanted(void)
@@ -541,7 +558,10 @@ void frk_attach(uint16_t psp, uint16_t paras, int kind, uint32_t ident, const ch
 	if (frk_n && frk_hot)
 		fc_hot_runs = frk_saved_hot;
 #endif
+	frk_lend(false);
 	frk_load(psp, kind, ident, rd, ctx, fsize);
+	if (!frk_n)
+		frk_lend(true);
 #if FCORE_ENABLE
 	if (frk_n && frk_hot) {
 		frk_saved_hot = fc_hot_runs;
@@ -559,6 +579,7 @@ void frk_exit(uint16_t psp)
 		if (frk_hot)
 			fc_hot_runs = frk_saved_hot;
 #endif
+		frk_lend(true);
 	}
 }
 

@@ -273,6 +273,18 @@ static void gen_insn(void)
 		}
 		return;
 	}
+#ifdef FZ_STACK
+	if (rm16 && rn(3) == 0) {       /* (runs of 16-bit stack instructions, a CALL to the next now and then) */
+		if (rn(6) == 0) { if (rn(3) == 0) b("\x26\x36\x67"[rn(3)]); b(0xd7); return; }
+		switch (rn(8)) {
+		case 0: case 1: case 2: b(0x50 + rn(8)); return;
+		case 3: case 4: { int o = rn(8); b(0x58 + (o == 4 ? 5 : o)); return; }
+		case 5: b("\x06\x0e\x16\x1e"[rn(4)]); return;
+		case 6: b(0x6a); b(rnd()); return;
+		default: b(0xe8); d16(0); return;
+		}
+	}
+#endif
 	int sub0f = rn(11);
 	if (jmode == 2 && k >= 64 && k < 74)
 		sub0f = 0;              /* (of 0F: Jcc near; MOVZX/MOVSX come with the MOV forms) */

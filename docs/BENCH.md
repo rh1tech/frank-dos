@@ -108,6 +108,17 @@ Doom 286, demo1 on map 11, jit=4. src/xjit/xj_far.inc runs the sidecar's blocks 
 | sidecar, 85% pinned, the rest copied in | 18.50 | 2275 |
 | sidecar, 85% pinned, the rest run from PSRAM | 24.88..24.99 | 4 |
 | and real mode's stores without the TLB (xj_wok), xj_find in SRAM | **26.58..26.71** | 4 |
+| 16-bit stack instructions in pairs, one access of 32 bits (xg_stk_pair) | **27.62** | 4 |
+
+DOOM813H (real mode, demo3, -nosound):
+
+| Step | fps |
+|---|---|
+| jit=2, before | 23.11 |
+| jit=4, before | 16.88 |
+| jit=4, blocks kept in PSRAM (xj_l2.inc) | 20.72 |
+| and XLAT translated (86% of what was left to cpu_exec1) | 26.65 |
+| and its sidecar (8254 blocks, 1395 KB) | **43.05** |
 
 90% pinned gives 24.6. Running from PSRAM gains nothing by itself; it lets the cache be filled with pinned blocks.
 
