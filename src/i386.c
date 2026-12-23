@@ -5879,3 +5879,16 @@ void cpu_set_int2f_handler(CPUI386 *cpu, int2f_handler_t handler, void *opaque)
 	cpu->int2f_handler = handler;
 	cpu->int2f_opaque  = opaque;
 }
+
+/* The last n bytes of the x86 JIT's code cache, for core 0 to borrow (and
+ * give back as they were) while the CPU stands still; NULL without one.
+ * Inside the overlay's SRAM whichever variant is there. */
+void *cpu_code_tail(size_t n)
+{
+#if XJIT_ENABLE && defined(__arm__)
+	return n <= sizeof xj_code ? (uint8_t *)xj_code + sizeof xj_code - n : NULL;
+#else
+	(void)n;
+	return NULL;
+#endif
+}

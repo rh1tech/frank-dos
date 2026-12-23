@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stddef.h>
 
 typedef uint32_t u32;
 typedef uint16_t u16;
@@ -195,6 +196,7 @@ unsigned long cpui386_ctx_size(void);
 void cpui386_ctx_save(CPUI386 *cpu, void *buf);
 void cpui386_ctx_restore(CPUI386 *cpu, const void *buf);
 void cpui386_step(CPUI386 *cpu, int stepcount);
+void *cpu_code_tail(size_t n);
 void cpui386_raise_irq(CPUI386 *cpu);
 void cpui386_set_gpr(CPUI386 *cpu, int i, u32 val);
 long cpui386_get_cycle(CPUI386 *cpu);

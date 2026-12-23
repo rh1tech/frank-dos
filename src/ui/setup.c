@@ -92,10 +92,10 @@ static bool c_fpu(int dir) {
     return false;
 }
 
-static const char *const outs[] = {"Automatic", "PWM", "I2S DAC", "HDMI"};
-static void v_audio(char *o, int c) { snprintf(o, (size_t)c, "%s", outs[config_get_audio_out() & 3]); }
+static void v_audio(char *o, int c) { snprintf(o, (size_t)c, "%s", config_get_audio_out() == AUDIO_OUTPUT_HDMI ? "HDMI" : "I2S DAC"); }
 static bool c_audio(int dir) {
-    config_set_audio_out(cycle(config_get_audio_out() & 3, 4, dir ? dir : 1));   /* (setup_close switches) */
+    (void)dir;      /* (setup_close switches) */
+    config_set_audio_out(config_get_audio_out() == AUDIO_OUTPUT_HDMI ? AUDIO_OUTPUT_I2S : AUDIO_OUTPUT_HDMI);
     return false;
 }
 

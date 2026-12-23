@@ -43,7 +43,7 @@ static int cfg_frk_pin = 85, cfg_frk_hot = 2;   /* frank-dos: frk_pin=% of the c
 static int cfg_boot_sd = 0;     /* frank-dos: boot=sd, the card's own FAT is C: (no hard disk image) */
 static int cfg_jit = 2;         /* the CPU core (read at boot): 0 classic, 2 the fast loops, 4 the x86 JIT */
 static int cfg_volume = 15;
-static int cfg_audio_out = 0;   /* audio.h AUDIO_OUTPUT_*: 0 the board's analog output */
+static int cfg_audio_out = 0;   /* audio.h AUDIO_OUTPUT_*: 3 HDMI, else the I2S DAC */
 static int cfg_welcome = 1;     /* the boot screens (ui/welcome.c) */
 static int cfg_voltage = -1;  /* -1 = auto (by cpu_freq) */
 static int cfg_mouse_invert_y = 0;

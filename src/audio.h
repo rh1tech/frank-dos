@@ -9,9 +9,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* the output setting (config: audio_out) */
-#define AUDIO_OUTPUT_AUTO 0     /* the board's analog output (I2S or PWM, by a pin probe) */
-#define AUDIO_OUTPUT_PWM  1
+/* the output setting (config: audio_out; 0-2 are all the I2S DAC, 0 was
+ * "automatic" and 1 PWM once) */
 #define AUDIO_OUTPUT_I2S  2
 #define AUDIO_OUTPUT_HDMI 3
 

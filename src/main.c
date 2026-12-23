@@ -357,7 +357,19 @@ static uint32_t repeat_at;
 /* The guest's clock stops with it (get_uticks): the timer chip made up for
  * a pause with a burst of ticks, and Doom hung there with IRQ 0 in service. */
 static void pause_machine(bool on) {
+    /* the menus' font in SRAM: the end of the x86 JIT's code cache, which
+     * only the CPU uses, put aside meanwhile (the heap may have no 4 KB) */
+    static uint8_t aside[4096] __attribute__((section(".psram_bss"), aligned(4)));
+    static void *lent;
     if (!pc) return;
+    if (on && !lent && (lent = cpu_code_tail(sizeof aside)) != NULL) {
+        memcpy(aside, lent, sizeof aside);
+        osd_set_scratch(lent, sizeof aside);
+    } else if (!on && lent) {
+        osd_set_scratch(NULL, 0);
+        memcpy(lent, aside, sizeof aside);
+        lent = NULL;
+    }
     if (on && !uticks_stopped) {
         uticks_at = get_uticks();
         uticks_stopped = true;

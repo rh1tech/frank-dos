@@ -2,7 +2,7 @@
 
 Native DOS for the RP2350: the FreeDOS kernel, the BIOS and the DOS services run as ARM code. x86 programs run on an i386 core with three engines: frank-386's classic interpreter (`jit=0`), the fast loops (`jit=2`) and an x86 to Thumb-2 JIT (`jit=4`, src/fcore and src/xjit). Native ARM programs (EZ format) run directly on the M33.
 
-Built on [frank-sdk](https://github.com/rh1tech/frank-sdk) (the `frank-sdk` submodule): its board definitions, HDMI (HSTX or PIO), sound (I2S, PWM or HDMI), PS/2 and USB input, the SD card and the console. Boards: M2, M1, OP (Olimex PICO-PC), Z0, and the FRANK Next master (NA rev A, NB rev B). Guest RAM is in PSRAM; files come from the SD card.
+Built on [frank-sdk](https://github.com/rh1tech/frank-sdk) (the `frank-sdk` submodule): its board definitions, HDMI (HSTX or PIO), sound (I2S or HDMI), PS/2 and USB input, the SD card and the console. Boards: M2, M1, OP (Olimex PICO-PC), Z0, and the FRANK Next master (NA rev A, NB rev B). Guest RAM is in PSRAM; files come from the SD card.
 
 ## How it fits together
 

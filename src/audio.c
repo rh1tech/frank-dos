@@ -4,7 +4,7 @@
  * A timer of core 1's own calls audio_mix_frame at 44.1 kHz: the devices
  * are sampled at the time each sample is due (the PC speaker is the PIT's
  * output as it is then), and the frame goes into frank_audio's ring, which
- * the I2S DAC, the PWM output or HDMI drains at their rate.
+ * the I2S DAC or HDMI drains at its rate.
  *
  * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
  * SPDX-License-Identifier: MIT
@@ -43,11 +43,11 @@ void audio_set_enabled(bool on) {
 }
 
 void audio_init(int output) {
-    static const frank_audio_out_t outs[] = {FRANK_AUDIO_AUTO, FRANK_AUDIO_PWM, FRANK_AUDIO_I2S, FRANK_AUDIO_HDMI};
-    frank_audio_out_t want = outs[output >= 0 && output <= 3 ? output : 0];
-    if (!frank_audio_available(want)) want = FRANK_AUDIO_AUTO;
-    out_used = frank_audio_init(want, SOUND_FREQUENCY);
-    if (out_used < 0 && want != FRANK_AUDIO_HDMI)
+    /* the I2S DAC or HDMI, the other one where the board lacks it */
+    frank_audio_out_t want = output == AUDIO_OUTPUT_HDMI ? FRANK_AUDIO_HDMI : FRANK_AUDIO_I2S;
+    if (!frank_audio_available(want)) want = want == FRANK_AUDIO_HDMI ? FRANK_AUDIO_I2S : FRANK_AUDIO_HDMI;
+    out_used = frank_audio_available(want) ? frank_audio_init(want, SOUND_FREQUENCY) : -1;
+    if (out_used < 0 && want != FRANK_AUDIO_HDMI && frank_audio_available(FRANK_AUDIO_HDMI))
         out_used = frank_audio_init(FRANK_AUDIO_HDMI, SOUND_FREQUENCY);
 }
 
