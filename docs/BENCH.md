@@ -319,6 +319,8 @@ Sound Blaster effects and music (220h, IRQ 5, DMA 1; `snd_musicdevice 3`), the s
 | the same, effects only | 30.64 | 37.00 | 32.98 |
 | and the OPL2 synth in SRAM | 29.09 | 35.09 | 31.20 |
 
+The whole demo with the last: 3863 gametics in 4904 realtics, **27.6 fps** (I2S).
+
 - The synth ran on core 1, but from the flash: sixteen copies of one loop, 19 KB, through the 16 KB XIP cache that the emulated CPU's memory goes through too. Any AdLib music cost the CPU a third of its speed. Now one loop of 3 KB in SRAM renders runs of samples between the envelope's steps (slot_render.cpp); its buffers, 64 samples instead of 1024, pay for it. `sh tools/opltest.sh` hashes 19 M samples of random notes: the old renderer's.
 - `write_audio` read up to 512 bytes through the DMA at every step and kept what the full ring had room for: 4% of the CPU.
 - The PC sampler names the x86 blocks of the code cache's buckets (`~C ps~`); `-DPS_FSHIFT=8 -DPS_FSPAN=0x00140000u` gives 256-byte flash buckets.
