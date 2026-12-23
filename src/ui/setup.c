@@ -42,6 +42,7 @@ extern PC *pc;
 #define VALUE_W 19
 
 static bool open_now;
+static int audio_was;                 /* the sound output as the sheet opened */
 static int sel;
 static int sx, sy;                    /* the sheet's corner on the screen */
 static bool restart_wanted, restart_bootsel;
@@ -94,8 +95,7 @@ static bool c_fpu(int dir) {
 static const char *const outs[] = {"Automatic", "PWM", "I2S DAC", "HDMI"};
 static void v_audio(char *o, int c) { snprintf(o, (size_t)c, "%s", outs[config_get_audio_out() & 3]); }
 static bool c_audio(int dir) {
-    config_set_audio_out(cycle(config_get_audio_out() & 3, 4, dir ? dir : 1));
-    changed_restart = true;
+    config_set_audio_out(cycle(config_get_audio_out() & 3, 4, dir ? dir : 1));   /* (setup_close switches) */
     return false;
 }
 
@@ -357,6 +357,7 @@ static void draw_all(void) {
 void setup_open(void) {
     if (open_now) return;
     open_now = true;
+    audio_was = config_get_audio_out();
     asking = false;
     changed_restart = false;
     sx = (OSD_COLS - SHEET_W) / 2;
@@ -374,6 +375,7 @@ void setup_close(void) {
     if (!open_now) return;
     open_now = false;
     if (config_has_changes()) config_save_all();
+    if (config_get_audio_out() != audio_was) audio_set_output(config_get_audio_out());
     osd_hide();
 }
 

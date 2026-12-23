@@ -1,5 +1,5 @@
 /*
- * FRANK DOS — Setup: the settings sheet on Win+F12 (frank-dev's, over the
+ * FRANK DOS — Setup: the settings sheet on Ctrl+Alt+F12 (frank-dev's, over the
  * paused machine): rows of "Setting  < value >", Up and Down pick one, Left
  * and Right change it, Enter acts, Esc leaves. Changes apply at once and are
  * saved when the sheet closes; the ones the machine takes only at its start

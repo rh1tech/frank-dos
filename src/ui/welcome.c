@@ -7,7 +7,7 @@
  * frank-dev's (src/sys/welcome.c there), on the OSD's 80x25 cells. Screen
  * one, the self test: the FRANK wordmark at the top left (FRANK Next 2's
  * silkscreen, logo.h, in grey tiles of its own), the versions, the board,
- * then the parts as they come up, the memory counted up, "Press Win+F12 to
+ * then the parts as they come up, the memory counted up, "Press Ctrl+Alt+F12 to
  * run Setup", and the firmware's ID string at the bottom, 4 s in all.
  * Screen two, the system configuration: a double-framed table in two
  * columns across the whole screen, the way the 1989 AMI BIOS showed it. It
@@ -278,7 +278,7 @@ void welcome_end(void) {
     if (!on) return;
     count_memory();
     welcome_line("%s", "");
-    welcome_line("Press Win+F12 to run Setup");
+    welcome_line("Press Ctrl+Alt+F12 to run Setup");
     /* the first screen stays 4 s in all, from welcome_begin */
     const int left = WELCOME_MS - (int)((time_us_32() - t_begin) / 1000u);
     if (!skipped && left > 0) screen_wait(left);

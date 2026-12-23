@@ -17,6 +17,7 @@
 
 /* the output, on core 0 (an I2S IRQ must not be on the video core) */
 void audio_init(int output);
+void audio_set_output(int output);     /* the same later: from the old output to another */
 const char *audio_output_name(void);
 /* 0 (silent) .. 16 (full) */
 void audio_set_volume(uint8_t vol);

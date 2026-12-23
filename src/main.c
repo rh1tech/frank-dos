@@ -250,10 +250,13 @@ static void show_warning_screen(const char *title, const char *message, int dela
 //=============================================================================
 
 /**
- * Get microsecond timestamp.
+ * The guest's clock: microseconds, standing still while it is paused.
  */
+static volatile bool uticks_stopped;
+static volatile uint32_t uticks_at;         /* (its value then) */
+static volatile uint32_t uticks_behind;     /* the pauses so far */
 uint32_t __not_in_flash_func(get_uticks)(void) {
-    return time_us_32();
+    return uticks_stopped ? uticks_at : time_us_32() - uticks_behind;
 }
 
 /**
@@ -342,11 +345,26 @@ static void vga_redraw(void *opaque, int x, int y, int w, int h) {
 // Keyboard Polling
 //=============================================================================
 
-// Track modifier key state for the Win+F11/F12 hotkeys
-static bool win_key_pressed = false;
+/* the keys down: on the keyboard, and as the guest knows it */
+static bool key_down[128], guest_down[128];
+/* the key that repeats (frank_input gives one press; a PS/2 keyboard's own
+ * repeats are dropped for these) */
+#define REPEAT_AFTER_US 400000u
+#define REPEAT_EVERY_US 45000u
+static int repeat_key;
+static uint32_t repeat_at;
 
+/* The guest's clock stops with it (get_uticks): the timer chip made up for
+ * a pause with a burst of ticks, and Doom hung there with IRQ 0 in service. */
 static void pause_machine(bool on) {
     if (!pc) return;
+    if (on && !uticks_stopped) {
+        uticks_at = get_uticks();
+        uticks_stopped = true;
+    } else if (!on && uticks_stopped) {
+        uticks_behind = time_us_32() - uticks_at;
+        uticks_stopped = false;
+    }
     pc->paused = on;
     audio_set_enabled(!on);
 }
@@ -354,11 +372,15 @@ static void pause_machine(bool on) {
 // Process a single keycode: the hotkeys and the open sheets first.
 // Returns true if the key should go to the emulated keyboard.
 static bool process_keycode(int is_down, int keycode) {
-    if (keycode == KEY_LEFTMETA)
-        win_key_pressed = is_down;
+    if (keycode > 0 && keycode < 128) key_down[keycode] = is_down;
+    /* what the guest has down it gets the release of, a sheet open or not
+     * (the hotkey's Ctrl and Alt); no other releases */
+    if (!is_down) return keycode > 0 && keycode < 128 && guest_down[keycode];
 
-    // Win+F12: Setup (frank-dev's), Win+F11: the disk images
-    if (is_down && win_key_pressed && (keycode == KEY_F12 || keycode == KEY_F11)) {
+    // Ctrl+Alt+F12: Setup (frank-dev's), Ctrl+Alt+F11: the disk images
+    if ((key_down[KEY_LEFTCTRL] || key_down[KEY_RIGHTCTRL]) && (key_down[KEY_LEFTALT] || key_down[KEY_RIGHTALT]) &&
+        (keycode == KEY_F12 || keycode == KEY_F11)) {
+        repeat_key = 0;
         if (setup_is_open() || diskui_is_open()) {
             setup_close();
             diskui_close();
@@ -372,12 +394,12 @@ static bool process_keycode(int is_down, int keycode) {
     }
     if (setup_is_open()) {
         setup_handle_key(keycode, is_down);
-        if (!setup_is_open() && !diskui_is_open()) pause_machine(false);
+        if (!setup_is_open() && !diskui_is_open()) pause_machine(false), repeat_key = 0;
         return false;
     }
     if (diskui_is_open()) {
         diskui_handle_key(keycode, is_down);
-        if (!diskui_is_open()) pause_machine(false);
+        if (!diskui_is_open()) pause_machine(false), repeat_key = 0;
         return false;
     }
     return true;
@@ -417,19 +439,35 @@ static void mouse_scale_delta(MouseScaleState *st, int16_t *dx, int16_t *dy)
 /* a key as from the keyboard, the hotkeys and the sheets included (the
  * console's "~C key [M+]N~"; "type" goes to the guest only) */
 static void console_key(int is_down, int keycode) {
-    if (process_keycode(is_down, keycode) && pc && pc->kbd)
+    if (process_keycode(is_down, keycode) && pc && pc->kbd) {
+        if (keycode > 0 && keycode < 128) guest_down[keycode] = is_down;
         ps2_put_keycode(pc->kbd, is_down, keycode);
+    }
+}
+
+/* a key of the keyboard: as above, and it repeats while it is down */
+static void keyboard_key(int is_down, int keycode) {
+    if (is_down && keycode == repeat_key) return;
+    if (!is_down && keycode == repeat_key) {
+        repeat_key = 0;
+    } else if (is_down) {
+        const bool once = keycode == KEY_LEFTCTRL || keycode == KEY_RIGHTCTRL || keycode == KEY_LEFTALT ||
+                          keycode == KEY_RIGHTALT || keycode == 42 || keycode == 54 ||     /* the Shifts */
+                          keycode == 99 || keycode == 119 || keycode >= 125;    /* PrtSc, Pause, Win */
+        repeat_key = once ? 0 : keycode;
+        repeat_at = time_us_32() + REPEAT_AFTER_US;
+    }
+    console_key(is_down, keycode);
 }
 
 static void poll_keyboard(void) {
     int is_down, keycode;
     frank_input_poll();     /* USB host, PS/2, the pads (frank-sdk) */
 
-    while (input_next_key(&is_down, &keycode)) {
-        if (process_keycode(is_down, keycode)) {
-            if (pc && pc->kbd)
-                ps2_put_keycode(pc->kbd, is_down, keycode);
-        }
+    while (input_next_key(&is_down, &keycode)) keyboard_key(is_down, keycode);
+    if (repeat_key && (int32_t)(time_us_32() - repeat_at) >= 0) {
+        repeat_at = time_us_32() + REPEAT_EVERY_US;
+        console_key(1, repeat_key);
     }
 
     // The mouse (PS/2 or USB; not with the pad as the mouse)
@@ -896,19 +934,18 @@ static void console_cmd(char *line) {
     /* (put and get: frank-sdk's, run before this) */
     if (!strncmp(line, "type ", 5))
         autotype_text(line + 5);
-    else if (!strncmp(line, "key ", 4)) {      /* "key N" or "key M+N": Linux keycodes, M held */
-        char *end;
-        int m = 0, n = (int)strtol(line + 4, &end, 10);
-        if (*end == '+') {
-            m = n;
-            n = (int)strtol(end + 1, &end, 10);
-        }
-        if (m) console_key(1, m);
-        console_key(1, n);
+    else if (!strncmp(line, "down ", 5) || !strncmp(line, "up ", 3)) {     /* a key held (it repeats), and let go */
+        keyboard_key(line[0] == 'd', atoi(strchr(line, ' ')));
+    }
+    else if (!strncmp(line, "key ", 4)) {      /* "key N", "key M+N" or "key L+M+N": Linux keycodes, all but the last held */
+        int k[4], n = 0;
+        char *p = line + 4;
+        do k[n++] = (int)strtol(p, &p, 10);
+        while (*p++ == '+' && n < 4);
+        for (int i = 0; i < n; i++) console_key(1, k[i]);
         sleep_ms(30);
-        console_key(0, n);
-        if (m) console_key(0, m);
-        printf("key %d+%d\n", m, n);
+        for (int i = n; i--;) console_key(0, k[i]);
+        printf("key %d\n", k[n - 1]);
     }
     else if (sscanf(line, "insert %c %199s", &(char){0}, path) == 2 &&
              (line[7] == 'a' || line[7] == 'b' || line[7] == 'A' || line[7] == 'B')) {

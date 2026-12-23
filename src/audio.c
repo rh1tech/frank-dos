@@ -12,6 +12,7 @@
 #include "audio.h"
 
 #include "pico.h"
+#include "pico/time.h"
 #include "frank/audio.h"
 
 #include "pc.h"
@@ -50,6 +51,18 @@ void audio_init(int output) {
         out_used = frank_audio_init(FRANK_AUDIO_HDMI, SOUND_FREQUENCY);
 }
 
+/* another output while the machine runs (core 0): core 1's mixer waits */
+static volatile bool switching;
+void audio_set_output(int output) {
+    if (out_used >= 0) {
+        switching = true;
+        sleep_us(100);          /* (a frame being mixed is done) */
+        frank_audio_switch(FRANK_AUDIO_HDMI, SOUND_FREQUENCY);  /* (the old output's pins let go) */
+    }
+    audio_init(output);
+    switching = false;
+}
+
 const char *audio_output_name(void) { return out_used < 0 ? "None" : frank_audio_name(); }
 
 static inline int16_t clip16(int v) { return v > 32767 ? 32767 : v < -32768 ? -32768 : (int16_t)v; }
@@ -58,6 +71,7 @@ void __not_in_flash_func(audio_mix_frame)(void *opaque) {
     static uint32_t dss_phase;
     static int dss_v;
     PC *pc = opaque;
+    if (switching) return;
     /* the Disney Sound Source plays at its own 7 kHz: 7000/44100 by phase */
     if (pc->dss_enabled) {
         dss_phase += 7000;

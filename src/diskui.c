@@ -2,7 +2,7 @@
  * frank-386 - i386 PC Emulator for RP2350
  *
  * Disk UI - on-screen disk manager for inserting/ejecting disk images
- * at runtime. Triggered by Win+F12 hotkey.
+ * at runtime. Triggered by the Ctrl+Alt+F11 hotkey.
  *
  * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
  * SPDX-License-Identifier: MIT

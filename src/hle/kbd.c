@@ -225,7 +225,7 @@ enum hle_result hle_int09(CPUI386 *cpu)
 		}
 		break;
 	}
-	if (up || scan == 0)
+	if (up || scan == 0 || scan > 0x58)     /* (no codes for the Win and Menu keys, E0 5B-5D) */
 		return HLE_DONE;
 
 	bool shift = fl & (F_LSHIFT | F_RSHIFT);

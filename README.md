@@ -43,8 +43,8 @@ Z0 and M1 (and `-pio` builds) send HDMI through PIO, which takes both scratch ba
 
 ## Settings
 
-- **Setup** (Win+F12, frank-dev's sheet): the CPU engine, type and FPU, the sound output and volume, each sound device, the mouse and gamepad, drive H:, the boot screens, the date and time, and a restart (to the board or to BOOTSEL). Sound devices change at once; the rest asks to restart. The guest is paused while it is open.
-- **The Disk Manager** (Win+F11, or Setup's "Disk images"): the images for A:, B:, C: and D:. A floppy changes at once (DOS sees the change line); C: and D: change at the restart it then does. A: is always there, empty or not.
+- **Setup** (Ctrl+Alt+F12, frank-dev's sheet): the CPU engine, type and FPU, the sound output and volume (both at once), each sound device, the mouse and gamepad, drive H:, the boot screens, the date and time, and a restart (to the board or to BOOTSEL). Sound devices change at once; the rest asks to restart. The guest is paused while it is open.
+- **The Disk Manager** (Ctrl+Alt+F11, or Setup's "Disk images"): the images for A:, B:, C: and D:. A floppy changes at once (DOS sees the change line); C: and D: change at the restart it then does. A: is always there, empty or not.
 - **The system diskette:** without a floppy for A: in config.ini, A: is the diskette built into the firmware (`floppy/`, made by `tools/mkfloppy.py`): CONFIG.SYS, AUTOEXEC.BAT, Volkov Commander 4.99.09, FreeDOS EDIT, MEM, XCOPY, DELTREE and CuteMouse, read-only. The kernel and COMMAND.COM are the firmware's, so a card with no disk images boots from it to `A:\>`. `FRANKDOS.IMG` (in the build folder) copied to the card's `frankdos` folder takes its place, writable. A disk image set for A: boots first, then C:, then the built-in diskette.
 - **The date and time:** FRANK Next (NA, NB) keeps them in its DS3231. The other boards carry them over a restart and save them to `/.config/dos/<board>/clock.txt` when set and every ten minutes; after a power cut they start from there. DOS's DATE and TIME, INT 1Ah, the CMOS and Setup set them; files written on the card get them.
 - **The boot screens:** the self test (the FRANK logo, the board, the parts as they come up, the memory counted up), then the system configuration table. A key skips them; `welcome=0` (or Setup) turns them off.
@@ -94,7 +94,8 @@ The console takes these commands (USB CDC, or UART on HID builds):
 | `~C type TEXT~` | types into the guest; `\r` is Enter, `{N}` a raw keycode, `{M+N}` N with M held (`{29+24}` is Ctrl+O) |
 | `~C cat PATH~`, `~C rm PATH~`, `~C put PATH SIZE~` | files on the card (`tools/upload.py` uses `put`) |
 | `~C cds~`, `~C dbg21 N~`, `~C dbg13 N~`, `~C jit~` | the kernel's drives, INT 21h and INT 13h traces, the JIT's counters |
-| `~C key N~`, `~C key M+N~` | a key as from the keyboard, hotkeys included (`{125+88}` is Win+F12: Setup) |
+| `~C key N~`, `~C key L+M+N~` | a key as from the keyboard, hotkeys included (`29+56+88` is Ctrl+Alt+F12: Setup) |
+| `~C down N~`, `~C up N~` | a key held, repeating as the keyboard's do, and let go |
 | `~C insert A PATH~`, `~C eject A~` | a floppy image in or out of A: or B:, saved to config.ini |
 | `~C beep~`, `~C audio~` | the speaker, through PIT channel 2; the sound output's counters |
 | `~C video~`, `~C vstat~` | the HDMI counters: frames, late line interrupts, restarts, the longest line interrupt |
