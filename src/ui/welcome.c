@@ -8,9 +8,10 @@
  * one, the self test: the FRANK wordmark at the top left (FRANK Next 2's
  * silkscreen, logo.h, in grey tiles of its own), the versions, the board,
  * then the parts as they come up, the memory counted up, "Press Win+F12 to
- * run Setup", and the firmware's ID string at the bottom. Screen two, the
- * system configuration: a double-framed table in two columns, the way the
- * 1989 AMI BIOS showed it before booting DOS. White and grey on black.
+ * run Setup", and the firmware's ID string at the bottom, 4 s in all.
+ * Screen two, the system configuration: a double-framed table in two
+ * columns across the whole screen, the way the 1989 AMI BIOS showed it. It
+ * is POST's, on DOS's own text screen: DOS boots on below it.
  */
 #include "welcome.h"
 
@@ -43,6 +44,8 @@
 
 static int y;               /* the next self-test line */
 static bool on, skipped;
+static uint32_t t_begin;    /* (time_us_32) the first screen up */
+#define WELCOME_MS 4000
 
 /* ---- facts ---- */
 
@@ -140,6 +143,7 @@ void welcome_begin(bool show) {
     on = show;
     skipped = false;
     if (!on) return;
+    t_begin = time_us_32();
     osd_set_scratch(SCRATCH, SCRATCH_BYTES);
     osd_fill(0, 0, OSD_COLS, OSD_ROWS, ' ', A_TEXT);
     osd_set_logo(logo_tiles, LOGO_COLS, LOGO_ROWS, 0, 0);
@@ -189,23 +193,29 @@ static void count_memory(void) {
     }
 }
 
-/* ---- screen two ---- */
+/* ---- screen two: POST's, on DOS's own screen ---- */
+
+/* the table as 80-column rows, one after another: the teletype wraps each
+ * row at the edge, so no CR LF between them; DOS boots on below it */
+#define T_COLS 80
+#define T_ROWS 15
+static char table[T_ROWS * T_COLS + 1];
 
 static void cell_pair(int x, int yy, int lw, const char *label, const char *value) {
     char s[96];
     snprintf(s, sizeof s, "%-*s: %s", lw, label, value);
-    osd_print(x, yy, s, A_BRITE);
+    const int n = (int)strlen(s) < T_COLS - x ? (int)strlen(s) : T_COLS - x;
+    memcpy(table + yy * T_COLS + x, s, (size_t)n);
 }
 
-static void put(int x, int yy, uint8_t ch) { osd_putchar(x, yy, (char)ch, A_BRITE); }
+static void put(int x, int yy, uint8_t ch) { table[yy * T_COLS + x] = (char)ch; }
 
 static void config_table(void) {
-    const int W = OSD_COLS;
-    const int w = 74, x = (W - w) / 2, mid = x + w / 2, y0 = 0;
+    const int w = T_COLS, x = 0, mid = x + w / 2, y0 = 0;
     /* the title, then five rows, a line, five rows */
     const int top = y0 + 3, sep = top + 5, bot = sep + 1, h = bot + 5 - y0 + 1;
-    osd_set_logo(NULL, 0, 0, 0, 0);
-    osd_fill(0, 0, OSD_COLS, OSD_ROWS, ' ', A_TEXT);
+    memset(table, ' ', sizeof table - 1);
+    table[sizeof table - 1] = 0;
     for (int i = x + 1; i < x + w - 1; i++) {
         put(i, y0, 0xCD);
         put(i, y0 + 2, 0xCD);
@@ -220,8 +230,8 @@ static void config_table(void) {
     put(x, sep, 0xC7), put(x + w - 1, sep, 0xB6);
     put(x, y0 + h - 1, 0xC8), put(x + w - 1, y0 + h - 1, 0xBC);
     put(mid, y0 + h - 1, 0xCF);
-    const char *title = "System Configuration";
-    osd_print(x + (w - (int)strlen(title)) / 2, y0 + 1, title, A_BRITE);
+    const char *title = "FRANK DOS System Configuration";
+    memcpy(table + (y0 + 1) * T_COLS + x + (w - (int)strlen(title)) / 2, title, strlen(title));
 
     char v[48], date[12];
     const int lx = x + 2, rx = mid + 2, lw = 17, rw = 17;
@@ -248,7 +258,6 @@ static void config_table(void) {
     snprintf(v, sizeof v, "%d86, %s", config_get_cpu_gen(), config_get_fpu() ? "387" : "no FPU");
     cell_pair(lx, bot, lw, "Emulated CPU", v);
     cell_pair(lx, bot + 1, lw, "CPU Core", core_name());
-    /* (in MB: "16384 KB, 126 MHz" runs into the middle line) */
     snprintf(v, sizeof v, "%u MB, %d MHz", flash_kb() / 1024, FRANK_FLASH_MHZ);
     cell_pair(lx, bot + 2, lw, "Flash ROM", v);
     snprintf(v, sizeof v, "%u MB, %d MHz", (unsigned)(frank_psram_size() >> 20), FRANK_PSRAM_MHZ);
@@ -261,17 +270,18 @@ static void config_table(void) {
     cell_pair(rx, bot + 2, rw, "SD Card Drive", config_get_redirector() ? "H:" : "None");
     cell_pair(rx, bot + 3, rw, "Serial Port", console_name());
     cell_pair(rx, bot + 4, rw, "Mouse", config_get_mouse() ? "PS/2" : "None");
-    osd_set_cursor(x, y0 + h + 1);   /* (below the table, in line with its left edge) */
+    hle_set_post_text(table);
 }
 
 void welcome_end(void) {
+    config_table();         /* (with the welcome off too: it costs no time) */
     if (!on) return;
     count_memory();
     welcome_line("%s", "");
     welcome_line("Press Win+F12 to run Setup");
-    if (!skipped) screen_wait(1500);
-    config_table();
-    screen_wait(skipped ? 1200 : 3000);
+    /* the first screen stays 4 s in all, from welcome_begin */
+    const int left = WELCOME_MS - (int)((time_us_32() - t_begin) / 1000u);
+    if (!skipped && left > 0) screen_wait(left);
     osd_hide();
     osd_set_scratch(NULL, 0);
     memset(SCRATCH, 0, SCRATCH_BYTES);

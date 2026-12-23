@@ -134,6 +134,9 @@ static void set_vec(int n, uint16_t seg, uint16_t off)
 	g_wr16(n * 4 + 2, seg);
 }
 
+static const char *post_text;
+void hle_set_post_text(const char *s) { post_text = s; }
+
 static enum hle_result hle_post(CPUI386 *cpu)
 {
 	memset(hle_ram, 0, 0x500);              /* IVT, BDA */
@@ -169,10 +172,14 @@ static enum hle_result hle_post(CPUI386 *cpu)
 	int10_post(hle_pc);
 	int13_post(hle_pc);
 
-	char line[96];
-	snprintf(line, sizeof line, "FRANK DOS BIOS v%d.%02d, %lu KB\r\n\r\n",
-		 FRANK_DOS_VERSION_MAJOR, FRANK_DOS_VERSION_MINOR, (unsigned long)(hle_ram_size / 1024));
-	int10_puts(line);
+	if (post_text)
+		int10_puts(post_text);
+	else {
+		char line[96];
+		snprintf(line, sizeof line, "FRANK DOS BIOS v%d.%02d, %lu KB\r\n\r\n",
+			 FRANK_DOS_VERSION_MAJOR, FRANK_DOS_VERSION_MINOR, (unsigned long)(hle_ram_size / 1024));
+		int10_puts(line);
+	}
 
 	seg_set(cpu, HS_SS, 0x0030);            /* the boot stack, as IBM's */
 	SP = 0x0100;

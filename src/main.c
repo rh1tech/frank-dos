@@ -882,51 +882,11 @@ void __attribute__((noreturn)) platform_reboot(bool bootsel) {
     frank_reboot_clean(bootsel);
 }
 
-/* "~C put PATH SIZE~", then SIZE raw bytes: a file to the SD card, made
- * with its directories (frank-ecat's console_put; tools/upload.py). The
- * console may be a UART with no flow control and a 32-byte FIFO, so the
- * sender waits for a "+" after every 512 bytes, while they are written. */
-static void console_put(const char *path, unsigned size) {
-    char dir[200];
-    strncpy(dir, path, sizeof(dir) - 1);
-    dir[sizeof(dir) - 1] = 0;
-    for (char *p = dir + 1; *p; p++)
-        if (*p == '/') { *p = 0; f_mkdir(dir); *p = '/'; }
-    FIL *const fp = &util_fil;
-    if (f_open(fp, path, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) {
-        printf("PUT FAIL open %s\n", path);
-        return;
-    }
-    printf("PUT READY %u\n", size);
-    static uint8_t buf[512];
-    unsigned got = 0, n = 0;
-    uint32_t sum = 0;
-    bool ok = true;
-    while (got < size) {
-        int c = getchar_timeout_us(3000000);
-        if (c < 0) { ok = false; break; }
-        buf[n++] = (uint8_t)c;
-        sum = sum * 31 + (uint8_t)c;
-        got++;
-        if (n == sizeof(buf) || got == size) {
-            UINT w;
-            if (f_write(fp, buf, n, &w) != FR_OK || w != n) { ok = false; break; }
-            n = 0;
-            putchar('+');
-            stdio_flush();
-        }
-    }
-    f_close(fp);
-    printf(ok ? "\nPUT OK %u %08lx\n" : "\nPUT FAIL at %u %08lx\n", got, (unsigned long)sum);
-}
-
 /* "~C type TEXT~": TEXT typed into the guest (autotype's key map) */
 static void console_cmd(char *line) {
     char path[200];
-    unsigned size;
-    if (sscanf(line, "put %199s %u", path, &size) == 2)
-        console_put(path, size);
-    else if (!strncmp(line, "type ", 5))
+    /* (put and get: frank-sdk's, run before this) */
+    if (!strncmp(line, "type ", 5))
         autotype_text(line + 5);
     else if (!strncmp(line, "key ", 4)) {      /* "key N" or "key M+N": Linux keycodes, M held */
         char *end;

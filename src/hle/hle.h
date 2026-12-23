@@ -113,6 +113,9 @@ void misc_post(void);
 /* INT 10h's teletype, for the BIOS's own messages */
 void int10_tty(uint8_t ch);
 void int10_puts(const char *s);
+/* what POST shows before booting (the welcome's configuration table); NULL:
+ * the one-line banner */
+void hle_set_post_text(const char *s);
 
 /* the disk images: from the config before pc_new() (which must not open them) */
 bool int13_image_info(int i, const char **path, uint32_t *kb);
