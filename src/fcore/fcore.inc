@@ -415,6 +415,7 @@ static inline __attribute__((always_inline)) bool fc_heat_run(uword lin)
 	*c = t;
 	return true;
 }
+static inline uint16_t xj_mode(CPUI386 *cpu);
 static uint16_t *xj_hot_code(CPUI386 *cpu, uint32_t lin, uint32_t csbase, uint16_t mode);
 static int xj_go(CPUI386 *cpu, uint16_t *code, int *left);
 uint32_t fc_stat_jit, fc_stat_jinsn;   /* (entries into translated code, the instructions run there) */
@@ -681,7 +682,7 @@ newcs:
 		ip &= 0xffff;
 	csb = cpu->seg[SEG_CS].base;
 #if XJIT_ENABLE
-	hmode = (code32 ? 1 : 0) | (spm == 0xffffffffu ? 2 : 0) | (cpu->cr0 & 1 ? 4 : 0);
+	hmode = xj_mode(cpu);
 	hotok = !slow && fc_depth == 1 && fc_hot_runs;   /* (0: nothing translated) */
 #endif
 	if (slow || !fc_window(cpu, ip))

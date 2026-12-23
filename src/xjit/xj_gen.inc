@@ -313,10 +313,31 @@ static void xg_note_c(xj_tr *t)
 		t->meta = (t->meta & ~XM_CNORM) | (t->cinv ? 0 : XM_CNORM);
 }
 
+/* flat protected mode: the access here when xj_wok has its page, else by
+ * stub. r1 kept by a load */
+static void xg_flat(xj_tr *t, bool st, int size, uint16_t *stub)
+{
+	static const int k[2][3] = { { LS_LDRB, LS_LDRH, LS_LDR }, { LS_STRB, LS_STRH, LS_STR } };
+	xj_buf *b = &t->b;
+	const int A = st ? R1 : R0;
+	xj_flat_look(b, A, size / 8);
+	xj_fwd here = xe_fwd(b, FWD_CBNZ, R3);
+	xe_bl(b, stub);
+	xj_fwd done = xe_fwd(b, FWD_B, 0);
+	xe_fix(b, here);
+	xe_ldstr(b, k[st][xg_szi(size)], R0, R2, A, 0);
+	xe_fix(b, done);
+}
+#define xg_isflat(t, seg) (((t)->mode & XJ_FLAT) && ((seg) == XS_ES || (seg) == XS_SS || (seg) == XS_DS))
+
 /* r0 = [seg:r0] */
 static void xg_ld(xj_tr *t, int seg, int size)
 {
 	xg_note_c(t);
+	if (xg_isflat(t, seg)) {
+		xg_flat(t, false, size, xj_ld[1][seg][xg_szi(size)]);
+		return;
+	}
 	xe_bl(&t->b, t->eam ? xj_ldm[seg][xg_szi(size)] : xj_ld[t->mode >> 2 & 1][seg][xg_szi(size)]);
 }
 
@@ -324,6 +345,10 @@ static void xg_ld(xj_tr *t, int seg, int size)
 static void xg_st(xj_tr *t, int seg, int size)
 {
 	xg_note_c(t);
+	if (xg_isflat(t, seg)) {
+		xg_flat(t, true, size, size == 32 ? xj_st[1][seg][2] : xj_fst[size == 16]);
+		return;
+	}
 	xe_bl(&t->b, t->eam ? xj_stm[seg][xg_szi(size)] : xj_st[t->mode >> 2 & 1][seg][xg_szi(size)]);
 }
 
@@ -705,7 +730,16 @@ static void xg_notneg(xj_tr *t, const xj_insn *d, bool neg, int size)
 
 /* ---- shifts ---- */
 
-/* SHL SHR SAR by c (1..31), RCL RCR by 1: rd = ra's, size bits */
+/* by c, or by r1 (c < 0) */
+static void xg_shc(xj_buf *b, bool s, int rd, int rn, int type, int c)
+{
+	if (c < 0)
+		xe_shr(b, s, rd, rn, type, R1);
+	else
+		xe_shi(b, s, rd, rn, type, c);
+}
+
+/* SHL SHR SAR by c (1..31; < 0: r1's 1..31, size 32), RCL RCR by 1: rd = ra's, size bits */
 static void xg_shift_core(xj_tr *t, int kind, int size, int c, int rd, int ra)
 {
 	xj_buf *b = &t->b;
@@ -715,7 +749,7 @@ static void xg_shift_core(xj_tr *t, int kind, int size, int c, int rd, int ra)
 	switch (kind) {
 	case 4: case 6:         /* SHL */
 		if (fl) {
-			xe_shi(b, true, R2, ra, SH_LSL, sh + c);
+			xg_shc(b, true, R2, ra, SH_LSL, c < 0 ? c : sh + c);
 			if (sh)
 				xe_shi(b, false, rd, R2, SH_LSR, sh);
 			else
@@ -728,7 +762,7 @@ static void xg_shift_core(xj_tr *t, int kind, int size, int c, int rd, int ra)
 			}
 			t->cinv = false;
 		} else
-			xe_shi(b, false, rd, ra, SH_LSL, c);
+			xg_shc(b, false, rd, ra, SH_LSL, c);
 		xg_pf(t, rd);
 		xg_af0(t, rd);
 		return;
@@ -744,7 +778,7 @@ static void xg_shift_core(xj_tr *t, int kind, int size, int c, int rd, int ra)
 		if (fl) {
 			if (lv & F_OF)  /* (the operand's top: before rd may overwrite it) */
 				xe_ubfx(b, LR, ra, size - 1, 1);
-			xe_shi(b, true, rd, src, SH_LSR, c);
+			xg_shc(b, true, rd, src, SH_LSR, c);
 			if (lv & F_OF) {
 				xe_mrs_apsr(b, R3);
 				xg_setv(t, LR, 0);
@@ -752,7 +786,7 @@ static void xg_shift_core(xj_tr *t, int kind, int size, int c, int rd, int ra)
 			}
 			t->cinv = false;
 		} else
-			xe_shi(b, false, rd, src, SH_LSR, c);
+			xg_shc(b, false, rd, src, SH_LSR, c);
 		xg_pf(t, rd);
 		xg_af0(t, rd);
 		return;
@@ -767,7 +801,7 @@ static void xg_shift_core(xj_tr *t, int kind, int size, int c, int rd, int ra)
 			src = R2;
 		}
 		if (fl) {
-			xe_shi(b, true, rd, src, SH_ASR, c);
+			xg_shc(b, true, rd, src, SH_ASR, c);
 			if (lv & F_OF) {
 				xe_mrs_apsr(b, R3);
 				xe_dpi(b, DP_BIC, false, R3, R3, xe_modimm(1u << 28));
@@ -775,7 +809,7 @@ static void xg_shift_core(xj_tr *t, int kind, int size, int c, int rd, int ra)
 			}
 			t->cinv = false;
 		} else
-			xe_shi(b, false, rd, src, SH_ASR, c);
+			xg_shc(b, false, rd, src, SH_ASR, c);
 		xg_pf(t, rd);
 		xg_af0(t, rd);
 		return;
@@ -913,6 +947,16 @@ static void xg_shd_dead(xj_tr *t, bool right, int size, int c, int rd, int ra, i
 static void xg_shift2(xj_tr *t, const xj_insn *d, int size)
 {
 	const bool two = d->op >= 0x100, rot = !two && d->reg < 2;
+	if (d->op == 0xd3 && d->reg >= 4 && !d->mem && size == 32 && (t->live & F_ALL)) {
+		/* (by 0: nothing, the flags as they were, so C as the shift leaves it) */
+		if ((t->live & F_NZCV) && t->cinv)
+			xg_cflip(t);
+		xe_ubfx(&t->b, R1, RG(XR_CX), 0, 5);
+		xj_fwd none = xe_fwd(&t->b, FWD_CBZ, R1);
+		xg_shift_core(t, d->reg, size, -1, RG(d->rm), RG(d->rm));
+		xe_fix(&t->b, none);
+		return;
+	}
 	if (t->live & (rot ? F_CF | F_OF : F_ALL)) {
 		xj_emit_interp(t, d);
 		return;
@@ -976,6 +1020,10 @@ static void xg_push(xj_tr *t, int size)
 	if (size >= 16) {
 		/* (the stub moves (E)SP: xj_mem_stub's XJ_STK_PUSH) */
 		xg_note_c(t);
+		if ((t->mode & XJ_FLAT) && size == 32) {
+			xe_bl(b, xj_fpush);
+			return;
+		}
 		xe_bl(b, xj_push[t->mode >> 2 & 1][ss32][size == 32]);
 		return;
 	}
@@ -999,6 +1047,10 @@ static void xg_pop(xj_tr *t, int size, uint32_t extra)
 	if (size >= 16 && !extra) {
 		/* (the stub moves (E)SP: xj_mem_stub's XJ_STK_POP) */
 		xg_note_c(t);
+		if ((t->mode & XJ_FLAT) && size == 32) {
+			xe_bl(b, xj_fpop);
+			return;
+		}
 		xe_bl(b, xj_pop[t->mode >> 2 & 1][ss32][size == 32]);
 		return;
 	}

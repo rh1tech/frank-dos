@@ -163,7 +163,7 @@ struct CPUI386 {
 	uint32_t xj_pf;                          /* PF: the parity of its low byte */
 	uint32_t xj_af;                          /* AF: its bit 4 */
 	uint32_t xj_apsr;                        /* the APSR before a read-modify-write that reads CF */
-	uint8_t xj_wok[256];                     /* xj_mem_stub: real mode's stores to page n (the last: past 1 MB) need no look-up: RAM, no code in n - 1, n */
+	uint8_t xj_wok[2048];                    /* a store to page n needs no look-up: RAM, no code in n - 1, n (real mode: the first 256, 255 for all past 1 MB; flat protected mode: 2047 for all past 8 MB, and its loads too) */
 	uint32_t xj_tmp;                         /* a value across a memory stub (LES's segment) */
 	uint32_t xj_mem;                         /* phys_mem, for the constants read from the code (xj_vol) */
 };
@@ -175,6 +175,7 @@ CPUI386 *cpui386_new(int gen, char *phys_mem, long phys_mem_size, CPU_CB **cb);
 void cpui386_vga_window(uint8_t *const page[16]);
 /* the planar VGA's state for the CPU's fast stores and loads (i386.c, vga.c) */
 struct cpui386_planar {
+	uint8_t *one;           /* a store is one byte in one plane: A0000h's there, 4 bytes an offset, below C000h (GFX_LO_BYTES); NULL: it isn't */
 	uint8_t *mem, *mem_hi;          /* its memory: below lo_bytes, and from there */
 	uint32_t lo_bytes;
 	uint32_t *latch;

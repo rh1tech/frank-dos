@@ -284,8 +284,25 @@ The registered game, 32-bit under DOS/4GW, `doom -nosound -timedemo demo3`, M2 a
 | jit=4, no sidecar, before | 7.06 | 7.90 |
 | jit=4, patched constants read at run time, and a sidecar | 20.36 | 23.58 |
 
-The whole demo with the last: 3863 gametics in 6830 realtics, 19.8 fps. The two changes weren't measured apart.
+The whole demo with the last: 3863 gametics in 6830 realtics, 19.8 fps. The two changes weren't measured apart. (33.8 fps since: "Flat 32-bit code", below.)
 
 - Doom writes the texture step into the `ADD r, imm32` of its column loop and of its span loop before each column and span. Each write killed the block, and after two the translator left both loops to the interpreter. Such an immediate is now read from the code each time, and a write to it kills nothing (`xj_vol` in xjit.inc).
 - Sidecars take protected-mode blocks too: 12,128 in Doom's, 1718 KB, of which the hottest 9311 fit in frk=1536.
 - Checked: a VGA_FLIPCRC=ON build hashes what each 20th flip shows; 32 of 32 were the host interpreter's frames. `-DFZ_VOL` gives cpubench's fuzzer loops that patch their own immediates: 1000 cases, 0 differ; with the constants frozen, 437 of 600 differ.
+
+### Flat 32-bit code (2026-12-23)
+
+| page flips a second, by hundreds | 100-200 | 200-300 | 300-400 | 400-500 | 500-600 |
+|---|---|---|---|---|---|
+| before | 20.36 | 23.58 | | | |
+| flat loads, stores, PUSH, POP | 28.42 | 36.77 | 33.38 | 35.20 | 37.39 |
+| and the two below | 34.49 | 42.12 | 37.57 | 40.06 | 42.29 |
+
+The whole demo with the last: 3863 gametics in 4001 realtics, **33.8 fps**. In play the game itself stops at 35. Sound was off.
+
+- 32-bit code whose DS, ES and SS start at 0 gets a mode of its own (`XJ_FLAT`): an access there is a look-up in `xj_wok` and the load or store, inline, with no segment base or limit to apply. Byte stores to one plane of the VGA have a stub of their own.
+- A write to a patched constant is done at the top of the store's slow path: slow stores in the same stretch 1.43 M to 0.39 M, together with the next.
+- `SHL/SHR/SAR r32, CL` with its flags read later is translated: it was 34% of what was left to the interpreter.
+- The code cache is 4 KB smaller, for the boot's heap (37 KB at least). DOOM813H went from 43.0 to 41.5 and Doom 286 from 27.0 to 26.8 in the same build; which change did it wasn't looked at.
+- The far blocks' veneers stopped at the first missing stub, so blocks in PSRAM jumped into nothing once there were more stubs. cpubench with `-DXJ_FAR_TEST` in mode 1 finds it (100 of 100 cases differ; 0 of 200 now).
+- Checked: 34 of 34 hashed frames are the host interpreter's; the fuzzer's modes 1 to 4 differ in no case.

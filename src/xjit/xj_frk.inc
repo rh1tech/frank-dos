@@ -45,7 +45,7 @@
 #define FRK_MAGIC 0x314b5246u           /* "FRK1" */
 /* (bump with any change to what translated code expects of the runtime:
  * the stubs' order or shape, xj_exit, xj_idata, xj_meta) */
-#define FRK_ABI 2
+#define FRK_ABI 3
 #ifndef XJ_SRC_HASH
 #define XJ_SRC_HASH 0u                  /* (the build's hash of src/xjit: CMake's) */
 #endif
@@ -76,7 +76,10 @@ enum { FX_BL = 1, FX_BW, FX_MOVW, FX_VOL };
 #define FB_DEAD  0x80                   /* (the store: its bytes weren't found, or it's malformed) */
 
 /* the stubs a block branches to, by number: xj_init's */
-#define XJ_NSTUBS (3 + 36 + 36 + 18 + 18 + 8 + 8 + 6 + 8)
+#define XJ_NSTUBS (3 + 36 + 36 + 18 + 18 + 8 + 8 + 6 + 16 + 4)
+#if !XJ_AOT
+_Static_assert(8 * XJ_NSTUBS <= XJ_FAR_VENEERS, "xj_far: its stubs' veneers");
+#endif
 static uint16_t *xj_stub_at(unsigned id)
 {
 	if (id < 3)
@@ -103,8 +106,11 @@ static uint16_t *xj_stub_at(unsigned id)
 	if (id < 6)
 		return xj_rmseg_stub[id];
 	id -= 6;
-	if (id < 8)
+	if (id < 16)
 		return xj_ind[id];
+	id -= 16;
+	if (id < 4)
+		return id < 2 ? xj_fst[id] : id == 2 ? xj_fpush : xj_fpop;
 	return NULL;
 }
 
@@ -481,7 +487,7 @@ static void frk_load(uint16_t psp, int kind, uint32_t ident, frk_read_fn rd, voi
 		const uint16_t *fx = (const uint16_t *)(d + 2u * r->code_hw + 2u * r->ninsn);
 		const uint16_t *rel = fx + 2u * r->nfix;
 		uint8_t *bytes = (uint8_t *)(rel + r->nrel);
-		bool ok = r->ninsn && r->ninsn <= XJ_MAXI && r->ehw < r->code_hw && r->x86_len && r->mode < 8;
+		bool ok = r->ninsn && r->ninsn <= XJ_MAXI && r->ehw < r->code_hw && r->x86_len && (r->mode < 8 || r->mode == (7 | XJ_FLAT));
 		for (unsigned j = 0; ok && j < r->nfix; j++) {
 			unsigned hw = fx[2 * j], kind = fx[2 * j + 1] >> 12, arg = fx[2 * j + 1] & 0xfff;
 			ok = hw + 2u <= r->code_hw &&

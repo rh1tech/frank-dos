@@ -14,7 +14,7 @@
  *  - they stay through a flush, as the pinned blocks do, so their links
  *    into what goes are noted and undone (xj_link_undo).
  */
-#define XJ_FAR_VENEERS 1152u            /* (bytes: 8 a stub) */
+#define XJ_FAR_VENEERS 1280u            /* (bytes: 8 a stub) */
 
 static uint8_t *xj_far;                 /* the region (NULL: none) */
 static uint32_t xj_far_size;

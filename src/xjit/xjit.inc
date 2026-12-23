@@ -284,13 +284,16 @@ static uint16_t *xj_leave, *xj_interp, *xj_budget;
 #endif
 struct xj_ind { uint32_t lin, csbase; uintptr_t code; uint32_t mode; };   /* (mode + 1: 0 is none) */
 static struct xj_ind XJ_DATA(ind) xj_indt[XJ_IND];
-static uint16_t *xj_ind[8];
+static uint16_t *xj_ind[16];
 /* memory: [protected mode][segment][size 8 16 32] */
 static uint16_t *xj_ld[2][6][3], *xj_st[2][6][3];
 /* PUSH, POP: [protected mode][32-bit stack][16, 32 bits] (xj_mem_stub's XJ_STK_*) */
 static uint16_t *xj_push[2][2][2], *xj_pop[2][2][2];
 /* real mode's with 16-bit addressing: the offset masked first (xg_eam) */
 static uint16_t *xj_ldm[6][3], *xj_stm[6][3];
+/* flat protected mode (XJ_FLAT): a byte's and a word's store the inline way
+ * can't do (the planar VGA's here), PUSH and POP of 32 bits */
+static uint16_t *xj_fst[2], *xj_fpush, *xj_fpop;
 /* a real-mode segment register = r0's low 16 bits (xg_rmseg) */
 static uint16_t *xj_rmseg_stub[6];
 
@@ -334,9 +337,17 @@ static int xj_board_off(size_t h)
 #define XJ_OFF(field) ((int)offsetof(CPUI386, field))
 #endif
 
+/* a mode's bit: 32-bit protected mode with DS, ES and SS at 0 and not null
+ * (DOS extenders' programs): an offset is the linear address, and the loads
+ * and stores are in the block (xg_ld, xg_st) */
+#define XJ_FLAT 8u
 static inline uint16_t xj_mode(CPUI386 *cpu)
 {
-	return (cpu->code16 ? 0 : 1) | (cpu->sp_mask == 0xffffffffu ? 2 : 0) | (cpu->cr0 & 1 ? 4 : 0);
+	uint16_t m = (cpu->code16 ? 0 : 1) | (cpu->sp_mask == 0xffffffffu ? 2 : 0) | (cpu->cr0 & 1 ? 4 : 0);
+	if (m == 7 && !(cpu->seg[SEG_DS].base | cpu->seg[SEG_ES].base | cpu->seg[SEG_SS].base) &&
+	    cpu->seg[SEG_DS].limit && cpu->seg[SEG_ES].limit && cpu->seg[SEG_SS].limit)
+		m |= XJ_FLAT;
+	return m;
 }
 
 static inline bool xj_mode_ok(CPUI386 *cpu)
@@ -389,6 +400,12 @@ static void xj_wok_all(void)
 	if (xj_cpu) {
 		memset(xj_cpu->xj_wok, 0, sizeof xj_cpu->xj_wok);
 		memset(xj_cpu->xj_wok + 1, 1, 0xa0 - 1);
+		/* (past 1 MB: 100h not, an access across its start is the ROM's) */
+		uint32_t top = (uint32_t)xj_cpu->phys_mem_size >> 12;
+		if (top > sizeof xj_cpu->xj_wok - 1)
+			top = sizeof xj_cpu->xj_wok - 1;
+		if (top > 0x101)
+			memset(xj_cpu->xj_wok + 0x101, 1, top - 0x101);
 	}
 }
 
@@ -501,7 +518,7 @@ static bool xj_code_mark(CPUI386 *cpu, uword lin, uword len)
 		struct tlb_entry *e = &cpu->tlb.tab[page % tlb_size];
 		if (e->lpgno == page)
 			e->wtag = -1;
-		if (page < 255)         /* (and the next: a store from this page's end into it) */
+		if (page < sizeof cpu->xj_wok - 1)      /* (and the next: a store from this page's end into it) */
 			cpu->xj_wok[page] = cpu->xj_wok[page + 1] = 0;
 		unsigned k = a >> 6 & 63;
 		if (k < 32)
@@ -733,12 +750,26 @@ static uint32_t XJ_FUNC(xj_slow_ld)(CPUI386 *cpu, uint32_t lin, uint32_t gs)
 	return size == 1 ? load8(cpu, &o) : size == 2 ? load16(cpu, &o) : load32(cpu, &o);
 }
 
+typedef uint32_t __attribute__((aligned(1), may_alias)) xj_u32u;
+typedef uint16_t __attribute__((aligned(1), may_alias)) xj_u16u;
+
 static void XJ_FUNC(xj_slow_st)(CPUI386 *cpu, uint32_t lin, uint32_t gs, uint32_t val)
 {
 	int seg = gs & 15, size = gs >> 4;
 	OptAddr o;
 	if (segcheck(cpu, 2, seg, 0, size) && vga_pl_store(lin, val, size))
 		return;
+	/* (a constant the program patches, before every column in Doom: xj_vol;
+	 * it is RAM, and no block has it) */
+	for (unsigned i = 0; i < xj_nvol; i++)
+		if (xj_vol[i].lin == lin && xj_vol[i].n == (unsigned)size && segcheck(cpu, 2, seg, 0, size)) {
+			uint8_t *p = cpu->phys_mem + lin;
+			if (size == 4)
+				*(xj_u32u *)p = val;
+			else
+				*(xj_u16u *)p = (uint16_t)val;
+			return;
+		}
 	xj_stat_slow++;
 	if (!segcheck(cpu, 2, seg, 0, size)) {
 		cpu->xj_flag = XF_MFAULT;
@@ -767,8 +798,6 @@ static void XJ_FUNC(xj_slow_st)(CPUI386 *cpu, uint32_t lin, uint32_t gs, uint32_
 /* ---- the stubs ---- */
 
 static uint32_t xj_interp_c(CPUI386 *cpu, const struct xj_idata *d);
-typedef uint16_t __attribute__((aligned(1), may_alias)) xj_u16u;
-typedef uint32_t __attribute__((aligned(1), may_alias)) xj_u32u;
 #define xj_nolight 0
 
 static void xj_align(xj_buf *b)
@@ -933,6 +962,69 @@ static uint16_t *xj_mem_stub(xj_buf *b, bool st, bool pm, int seg, int size, uin
 	return at;
 }
 
+/* r3 = 0 if the size bytes at A need a look-up (xj_wok), r2 = phys_mem */
+static void xj_flat_look(xj_buf *b, int A, int size)
+{
+	int E = A;
+	if (size > 1)
+		xe_dpi(b, DP_ADD, false, E = R3, A, size - 1);
+	xe16(b, 0xF3A0 | E);                    /* USAT r3, #11, E, ASR #12 */
+	xe16(b, 0x3000 | R3 << 8 | 11);
+	xe_dpr(b, DP_ADD, false, R3, R3, R12, SH_LSL, 0);
+	xe_ldst(b, LS_LDRB, R3, R3, XJ_OFF(xj_wok));
+	xe_ldst(b, LS_LDR, R2, R12, XJ_OFF(xj_mem));
+}
+
+static void xj_flat_stubs(xj_buf *b)
+{
+	const int SP = R4 + XR_SP;
+	/* [r1] = r0: one plane of the planar VGA, or xj_st's */
+	for (int z = 0; z < 2; z++) {
+		xj_fst[z] = b->p;
+		xe_dpi(b, DP_SUB, false, R2, R1, xe_modimm(0xa0000));
+		/* (below C000h, and not below A0000h: the sign of (off - C000h) & ~off) */
+		if (z)
+			xe_dpi(b, DP_ADD, false, R3, R2, 1);
+		xe_dpi(b, DP_SUB, false, R3, z ? R3 : R2, xe_modimm(0xc000));
+		xe_dpr(b, DP_BIC, false, R3, R3, R2, SH_LSL, 0);
+		xe_shi(b, false, R3, R3, SH_LSR, 31);
+		xj_fwd other = xe_fwd(b, FWD_CBZ, R3);
+		xe_movi(b, R3, (uint32_t)(uintptr_t)&cpui386_planar.one);
+		xe_ldst(b, LS_LDR, R3, R3, 0);
+		xj_fwd more = xe_fwd(b, FWD_CBZ, R3);
+		xe_dpr(b, DP_ADD, false, R3, R3, R2, SH_LSL, 2);
+		xe_ldst(b, LS_STRB, R0, R3, 0);
+		if (z) {
+			xe_shi(b, false, R2, R0, SH_LSR, 8);
+			xe_ldst(b, LS_STRB, R2, R3, 4);
+		}
+		xe_bx(b, LR);
+		xe_fix(b, other);
+		xe_fix(b, more);
+		xe_bw(b, xj_st[1][XS_DS][z]);
+		xj_align(b);
+	}
+	xj_fpush = b->p;
+	xe_dpi(b, DP_SUB, false, R1, SP, 4);
+	xj_flat_look(b, R1, 4);
+	xj_fwd slow = xe_fwd(b, FWD_CBZ, R3);
+	xe_ldstr(b, LS_STR, R0, R2, R1, 0);
+	xe_mov(b, SP, R1);
+	xe_bx(b, LR);
+	xe_fix(b, slow);
+	xe_bw(b, xj_push[1][1][1]);
+	xj_align(b);
+	xj_fpop = b->p;
+	xj_flat_look(b, SP, 4);
+	slow = xe_fwd(b, FWD_CBZ, R3);
+	xe_ldstr(b, LS_LDR, R0, R2, SP, 0);
+	xe_dpi(b, DP_ADD, false, SP, SP, 4);
+	xe_bx(b, LR);
+	xe_fix(b, slow);
+	xe_bw(b, xj_pop[1][1][1]);
+	xj_align(b);
+}
+
 static void xj_init(void)
 {
 	xj_buf b = { xj_code, xj_code + XJ_CODE_BYTES / 2, false };
@@ -1017,7 +1109,12 @@ static void xj_init(void)
 		xj_align(&b);
 	}
 
-	for (int m = 0; m < 8; m++) {
+	xj_flat_stubs(&b);
+	for (int m = 0; m < 16; m++) {
+		if (m > 7 && m != (7 | XJ_FLAT)) {
+			xj_ind[m] = xj_ind[0];  /* (no such mode; xj_far_veneers wants every stub) */
+			continue;
+		}
 		xj_ind[m] = b.p;
 		xe_ldst(&b, LS_LDR, R0, R12, XJ_OFF(next_ip));
 		xe_ldst(&b, LS_LDR, R1, R12, XJ_OFF(seg[SEG_CS].base));
@@ -1319,7 +1416,7 @@ static void xj_emit_ind(xj_tr *t)
 	xe_movi(&t->b, R2, t->dbg_lin);
 	xe_ldst(&t->b, LS_STR, R2, R12, XJ_OFF(xj_tmp));
 #endif
-	xe_bw(&t->b, xj_ind[t->mode & 7]);
+	xe_bw(&t->b, xj_ind[t->mode & 15]);
 }
 
 static void xj_emit_interp(xj_tr *t, const xj_insn *d)
@@ -1600,8 +1697,20 @@ static struct xj_blk *__attribute__((noinline)) xj_translate_blk(CPUI386 *cpu, u
 	xj_aot_begin();
 	uint32_t boff = 0;
 #endif
-	xe_bl(&t.b, xj_budget);
-	xe16(&t.b, n);
+	if (mode & XJ_FLAT) {
+		/* (here, the stub only to leave: its code cache isn't short) */
+		xe_ldst(&t.b, LS_LDR, R0, R12, XJ_OFF(xj_budget));
+		xe_dpi(&t.b, DP_SUB, false, R0, R0, n);
+		xe_shi(&t.b, false, R1, R0, SH_LSR, 31);
+		xj_fwd has = xe_fwd(&t.b, FWD_CBZ, R1);
+		xe_bl(&t.b, xj_budget);
+		xe16(&t.b, n);
+		xe_fix(&t.b, has);
+		xe_ldst(&t.b, LS_STR, R0, R12, XJ_OFF(xj_budget));
+	} else {
+		xe_bl(&t.b, xj_budget);
+		xe16(&t.b, n);
+	}
 	bk->ehw = t.b.p - xj_entry(bk);
 	bool ended = false;
 	for (int i = 0; i < n; i++) {

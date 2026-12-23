@@ -392,7 +392,7 @@ SECTIONS
     /* Check if data + heap + stack exceeds RAM limit */
     ASSERT(__StackLimit >= __HeapLimit, "region RAM overflowed")
     /* (less heap and the boot stops in the boot ROM: smaller XJ_CODE_BYTES) */
-    ASSERT(__HeapLimit - __end__ >= 34 * 1024, "under 34 KB of heap left, the boot needs them: lower XJ_CODE_BYTES")
+    ASSERT(__HeapLimit - __end__ >= 37 * 1024, "under 37 KB of heap left, the boot needs them: lower XJ_CODE_BYTES")
 
     ASSERT( __binary_info_header_end - __logical_binary_start <= 1024, "Binary info must be in first 1024 bytes of the binary")
     ASSERT( __embedded_block_end - __logical_binary_start <= 4096, "Embedded block must be in first 4096 bytes of the binary")

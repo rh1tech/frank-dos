@@ -1359,6 +1359,7 @@ static void __not_in_flash_func(vga_planar_update)(VGAState *s)
     struct cpui386_planar *q = &cpui386_planar;
     const unsigned gr5 = s->gr[5];
     q->st = q->ld = 0;
+    q->one = NULL;
     if ((s->sr[4] & 8) || (gr5 & 0x10) || (s->gr[6] >> 2 & 3) > 1 || s->bank_offset || !q->mem)
         return;
     q->wmask = mask16[s->sr[2] & 15];
@@ -1366,8 +1367,12 @@ static void __not_in_flash_func(vga_planar_update)(VGAState *s)
     q->ld = !(gr5 & 8);
     if ((gr5 & 3) == 1)
         q->st = 2;
-    else if (!(gr5 & 3) && !s->gr[3] && !s->gr[1] && s->gr[8] == 0xff)
+    else if (!(gr5 & 3) && !s->gr[3] && !s->gr[1] && s->gr[8] == 0xff) {
         q->st = 1;
+        const unsigned pl = s->sr[2] & 15;
+        if (pl && !(pl & (pl - 1)))
+            q->one = q->mem + __builtin_ctz(pl);
+    }
 }
 #define VGA_WIN_CHECK(s) do { if (vga_win_key(s) != vga_win_now) vga_win_update(s); vga_planar_update(s); } while (0)
 

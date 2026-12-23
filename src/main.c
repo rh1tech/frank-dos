@@ -1486,11 +1486,12 @@ int main(void) {
             sleep_us(500);
         }
 
-        // Poll keyboard less frequently (every 20 iterations ~5ms)
-        // Keyboard events are buffered, so missing a few cycles is fine
-        static int poll_counter = 0;
-        if (++poll_counter >= 20) {
-            poll_counter = 0;
+        /* the keyboard and the console every 5 ms (by the clock: a round is
+         * 0.2 ms in a game, 8 ms and more while DOS's own code runs, as at
+         * Volkov Commander's prompt) */
+        static uint32_t last_poll;
+        if (time_us_32() - last_poll >= 5000) {
+            last_poll = time_us_32();
             poll_keyboard();
             console_poll();
         }
