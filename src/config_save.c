@@ -220,6 +220,9 @@ void config_set_psram_freq(int mhz) {
 int config_get_jit(void) { return cfg_jit; }
 int config_get_boot_sd(void) { return cfg_boot_sd; }
 int config_get_frk(void) { return cfg_frk; }
+void config_set_frk(int kb) {
+    if (kb != cfg_frk) { cfg_frk = kb; cfg_changed = true; cfg_hw_changed = true; }
+}
 int config_get_frk_pin(void) { return cfg_frk_pin; }
 int config_get_frk_hot(void) { return cfg_frk_hot; }
 void config_set_jit(int on) {
@@ -295,6 +298,37 @@ static bool write_line(FIL *fp, const char *line) {
     UINT bw;
     FRESULT res = f_write(fp, line, strlen(line), &bw);
     return (res == FR_OK && bw == strlen(line));
+}
+
+/* frankdos.ini is read after config.ini and wins: what Setup saves must not be
+ * undone by a line there, so those lines go (the rest of the file as it is) */
+#define FRANKDOS_INI CONFIG_PLATFORM_DIR "/frankdos.ini"
+static void frankdos_ini_yield(void) {
+    static const char *const ours[] = {"jit", "frk", "frk_pin", "frk_hot", "audio_out", "welcome"};
+    static char ini[2048] __attribute__((section(".psram_bss")));
+    FIL fp;
+    UINT n = 0, w = 0;
+    if (f_open(&fp, FRANKDOS_INI, FA_READ) != FR_OK) return;
+    const bool whole = f_size(&fp) < sizeof ini && f_read(&fp, ini, sizeof ini - 1, &n) == FR_OK;
+    f_close(&fp);
+    if (!whole) return;
+    ini[n] = 0;
+    size_t k = 0;
+    for (char *l = ini; *l; ) {
+        char *e = strchr(l, '\n');
+        const size_t len = e ? (size_t)(e - l + 1) : strlen(l), key = strcspn(l, "= \t\r\n");
+        bool drop = false;
+        for (unsigned i = 0; i < sizeof ours / sizeof ours[0]; i++)
+            drop |= key == strlen(ours[i]) && !strncmp(l, ours[i], key);
+        if (!drop) {
+            memmove(ini + k, l, len);
+            k += len;
+        }
+        l += len;
+    }
+    if (k == n || f_open(&fp, FRANKDOS_INI, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) return;
+    f_write(&fp, ini, (UINT)k, &w);
+    f_close(&fp);
 }
 
 bool config_save_all(void) {
@@ -378,6 +412,12 @@ bool config_save_all(void) {
     write_line(&fp, line);
     snprintf(line, sizeof(line), "jit=%d\n", cfg_jit);
     write_line(&fp, line);
+    snprintf(line, sizeof(line), "frk=%d\n", cfg_frk);
+    write_line(&fp, line);
+    snprintf(line, sizeof(line), "frk_pin=%d\n", cfg_frk_pin);
+    write_line(&fp, line);
+    snprintf(line, sizeof(line), "frk_hot=%d\n", cfg_frk_hot);
+    write_line(&fp, line);
     snprintf(line, sizeof(line), "volume=%d\n", cfg_volume);
     write_line(&fp, line);
     snprintf(line, sizeof(line), "voltage=%d\n", cfg_voltage);
@@ -392,6 +432,7 @@ bool config_save_all(void) {
     write_line(&fp, line);
 
     f_close(&fp);
+    frankdos_ini_yield();
     cfg_changed = false;
     cfg_hw_changed = false;
     return true;

@@ -35,7 +35,7 @@ ARGUMENTS go to the program (wolf3d: tedlevel 1).
                       {108} down, {105} left, {106} right, {1} Esc, {57} Space)
   -o, --output FILE   write the sidecar there, not beside the program
 
-The board needs jit=4 and frk=1536 in frankdos.ini, and firmware with the same
+The board needs Sidecars On in Setup (Ctrl+Alt+F12; the default), and firmware with the same
 translator (this one's: ";
 
 fn main() -> ExitCode {

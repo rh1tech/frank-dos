@@ -78,6 +78,7 @@ int config_get_flash_freq(void);
 /* the real-mode JIT on (1) or the classic interpreter (0): at the next boot */
 int config_get_jit(void);
 int config_get_frk(void);
+void config_set_frk(int kb);
 int config_get_frk_pin(void);
 int config_get_frk_hot(void);       /* frank-dos: frk=KB, the .FRK sidecars' store (src/frk.h) */
 int config_get_boot_sd(void);     /* boot=sd: the SD card is C: */

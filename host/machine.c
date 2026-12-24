@@ -227,6 +227,8 @@ bool machine_start(const char *img[4], int sdboot, SimpleFBDrawFunc *redraw)
 {
 	/* the firmware's load_default_config(), and what init_emulator() does next */
 	config.mem_size = (8l << 20) - FDOS_ARENA_BYTES;
+	if (getenv("FRANK_MEM_LESS"))    /* (KB: the guest's RAM as on a board whose sidecar store takes them) */
+		config.mem_size -= atol(getenv("FRANK_MEM_LESS")) << 10;
 	config.vga_mem_size = EMU_VGA_MEM_SIZE_KB * 1024;
 	config.cpu_gen = 4;
 	config.fpu = 1;

@@ -726,9 +726,6 @@ static int load_config_from_sd(const char *filename) {
 //=============================================================================
 static void core1_entry(void);
 uint32_t core1_stack[512];     /* (file scope: "~C c1stack~" reads its paint) */
-#ifndef JIT_INI_BYTES
-#define JIT_INI_BYTES 1024      /* (~C jit N~: frankdos.ini; the counting builds take it smaller) */
-#endif
 static bool init_hardware(void) {
     /* clocks, flash timing, PSRAM: frank-sdk's, before main() */
     const size_t detected_psram = frank_psram_size();
@@ -865,18 +862,19 @@ static bool init_emulator(void) {
     const uint32_t frk_bytes = config_get_jit() == 4 ? ((uint32_t)config_get_frk() + 63u) / 64u * 65536u : 0;
     /* (without sidecars, the translated blocks' second-level store there: xj_l2.inc) */
     const uint32_t l2_bytes = config_get_jit() == 4 && !frk_bytes ? XJ_L2_RING + XJ_L2_TAB : 0;
+    const uint32_t xj_bytes = frk_bytes ? XJ_PSRAM_BYTES : XJ_PSRAM_SMALL;
     if (config_get_jit() == 4)
-        config.mem_size -= XJ_PSRAM_BYTES + frk_bytes + l2_bytes;
+        config.mem_size -= xj_bytes + frk_bytes + l2_bytes;
 #endif
     pc = pc_new(vga_redraw, platform_poll, NULL, NULL, &config);
 #if XJIT_ENABLE && EXEC1_OVERLAY
     if (config_get_jit() == 4)
-        xj_psram_init((uint8_t *)PSRAM_BASE_ADDR + (8u << 20) - FDOS_ARENA_BYTES - GFX_PSRAM_BYTES - XJ_PSRAM_BYTES);
+        xj_psram_init((uint8_t *)PSRAM_BASE_ADDR + (8u << 20) - FDOS_ARENA_BYTES - GFX_PSRAM_BYTES - xj_bytes, frk_bytes);
     if (l2_bytes)
-        xj_l2_init((uint8_t *)PSRAM_BASE_ADDR + (8u << 20) - FDOS_ARENA_BYTES - GFX_PSRAM_BYTES - XJ_PSRAM_BYTES - l2_bytes,
+        xj_l2_init((uint8_t *)PSRAM_BASE_ADDR + (8u << 20) - FDOS_ARENA_BYTES - GFX_PSRAM_BYTES - xj_bytes - l2_bytes,
                    XJ_L2_RING, XJ_L2_TAB);
     if (frk_bytes) {
-        frk_init((uint8_t *)PSRAM_BASE_ADDR + (8u << 20) - FDOS_ARENA_BYTES - GFX_PSRAM_BYTES - XJ_PSRAM_BYTES - frk_bytes,
+        frk_init((uint8_t *)PSRAM_BASE_ADDR + (8u << 20) - FDOS_ARENA_BYTES - GFX_PSRAM_BYTES - xj_bytes - frk_bytes,
                  frk_bytes);
         extern uint8_t frk_pin_pct, frk_hot;
         frk_pin_pct = (uint8_t)config_get_frk_pin();
@@ -976,42 +974,15 @@ static void console_cmd(char *line) {
         config_save_disks();
         printf("eject %c: saved\n", 'A' + drive);
     }
-    else if (sscanf(line, "jit %d", &(int){0}) == 1) {   /* the jit setting, saved: at the next boot */
-        /* into frankdos.ini, its jit= line only (the rest of the file as it is) */
-        int on = atoi(line + 4);           /* 0 the classic interpreter, 2 the fast loops, 4 the x86 JIT */
-        if (on != 0 && on != 4)
-            on = 2;
-        FIL *const fp = &util_fil;
-        static char ini[JIT_INI_BYTES] __attribute__((section(".psram_bss"))), out[JIT_INI_BYTES + 76] __attribute__((section(".psram_bss")));
-        UINT n = 0;
-        if (f_open(fp, CONFIG_PLATFORM_DIR "/frankdos.ini", FA_READ) == FR_OK) {
-            f_read(fp, ini, sizeof ini - 1, &n);
-            f_close(fp);
-        }
-        ini[n] = 0;
-        size_t k = 0;
-        bool done = false;
-        for (char *l = ini; *l; ) {
-            char *e = strchr(l, '\n');
-            size_t len = e ? (size_t)(e - l + 1) : strlen(l);
-            if (!strncmp(l, "jit=", 4)) {
-                k += snprintf(out + k, sizeof out - k, "jit=%d\n", on);
-                done = true;
-            } else if (k + len < sizeof out) {
-                memcpy(out + k, l, len);
-                k += len;
-            }
-            l += len;
-        }
-        if (!done)
-            k += snprintf(out + k, sizeof out - k, "%s[frank-386]\njit=%d\n", k && out[k - 1] != '\n' ? "\n" : "", on);
-        UINT w = 0;
-        bool ok = config_ensure_dir() &&    /* (a card frank-dos has not saved to yet has no folder) */
-                  f_open(fp, CONFIG_PLATFORM_DIR "/frankdos.ini", FA_WRITE | FA_CREATE_ALWAYS) == FR_OK &&
-                  f_write(fp, out, (UINT)k, &w) == FR_OK && w == k;
-        if (ok)
-            f_close(fp);
-        printf(ok ? "jit=%d saved in frankdos.ini (next boot)\n" : "jit=%d: frankdos.ini not written\n", on);
+    else if (sscanf(line, "jit %d", &(int){0}) == 1) {   /* the CPU core, saved: at the next boot */
+        const int on = atoi(line + 4);     /* 0 the classic interpreter, 2 the fast loops, 4 the x86 JIT */
+        config_set_jit(on == 0 || on == 4 ? on : 2);
+        printf("jit=%d %s\n", config_get_jit(), config_save_all() ? "saved (next boot)" : "not saved");
+    }
+    else if (sscanf(line, "frkkb %d", &(int){0}) == 1) { /* frk=KB, saved with the other settings: at the next boot */
+        const int kb = atoi(line + 6);
+        config_set_frk(kb < 0 ? 0 : kb > 4096 ? 4096 : kb);
+        printf("frk=%d %s\n", config_get_frk(), config_save_all() ? "saved (next boot)" : "not saved");
     }
     else if (sscanf(line, "cat %199s", path) == 1) {     /* a (small) file from the card */
         FIL *const fp = &util_fil;

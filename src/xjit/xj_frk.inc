@@ -355,7 +355,7 @@ static bool __attribute__((noinline)) frk_thrash(void)
 	const uint32_t now = (uint32_t)xj_cpu->cycle;
 	frk_thr_n = now - frk_thr_at < FRK_THRASH_CYC ? frk_thr_n + 1 : 0;
 	frk_thr_at = now;
-	if (!frk_n || !frk_npin || frk_thr_n < FRK_THRASH)
+	if (!frk_n || !frk_npin || frk_pm_on || frk_thr_n < FRK_THRASH)
 		return false;
 	for (unsigned k = 0; k < frk_n; k++) {
 		struct frk_blk *r = &frk_blk[k];
@@ -619,7 +619,7 @@ void frk_print(void)
 	       (unsigned long)xj_stat_far, frk_far_on ? "on" : "off", frk_far_hot, xj_nundo, (unsigned long)xj_stat_lfull);
 #endif
 	for (unsigned i = 0; frk_miss && i < FRK_MISS; i++)
-		if (frk_miss[2 * i + 1])
+		if (frk_miss[2 * i])
 			printf("frk: not in it: %04lx:%04lx (PSP %04x)\n", (unsigned long)(frk_miss[2 * i + 1] >> 4),
 			       (unsigned long)(frk_miss[2 * i] - frk_miss[2 * i + 1]), frk_psp);
 }

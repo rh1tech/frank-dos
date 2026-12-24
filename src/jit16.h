@@ -7,6 +7,7 @@
 #ifndef JIT16_H
 #define JIT16_H
 #include <stdint.h>
+#include <stdbool.h>
 #ifndef JIT16
 #define JIT16 0
 #endif
@@ -23,13 +24,14 @@
 #endif
 /* jit=4's (src/xjit) block table, the same way */
 #define XJ_PSRAM_BYTES (384u * 1024u)
+#define XJ_PSRAM_SMALL (160u * 1024u)    /* (frk=0: no sidecars) */
 /* (jit=4: the translated blocks kept past the code cache, xj_l2.inc: a ring
  * and its table, powers of two) */
-#define XJ_L2_RING (1024u * 1024u)
-#define XJ_L2_TAB  (64u * 1024u)
+#define XJ_L2_RING (64u * 1024u)         /* (small: frk=0 leaves the RAM to the program, Duke Nukem 3D's 6.8 MB) */
+#define XJ_L2_TAB  (4u * 1024u)
 void xj_l2_init(void *at, uint32_t ring, uint32_t tab);
 #if XJIT_ENABLE
-void xj_psram_init(void *at);
+void xj_psram_init(void *at, bool big);
 #endif
 #if JIT16 || XJIT_ENABLE
 void jit_note_write(uint32_t addr, uint32_t len);

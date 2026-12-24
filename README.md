@@ -48,7 +48,7 @@ Z0 and M1 (and `-pio` builds) send HDMI through PIO, which takes both scratch ba
 - **The system diskette:** without a floppy for A: in config.ini, A: is the diskette built into the firmware (`floppy/`, made by `tools/mkfloppy.py`): CONFIG.SYS, AUTOEXEC.BAT, Volkov Commander 4.99.09, FreeDOS EDIT, MEM, XCOPY, DELTREE and CuteMouse, read-only. The kernel and COMMAND.COM are the firmware's, so a card with no disk images boots from it to `A:\>`. `FRANKDOS.IMG` (in the build folder) copied to the card's `frankdos` folder takes its place, writable. A disk image set for A: boots first, then C:, then the built-in diskette.
 - **The date and time:** FRANK Next (NA, NB) keeps them in its DS3231. The other boards carry them over a restart and save them to `/.config/dos/<board>/clock.txt` when set and every ten minutes; after a power cut they start from there. DOS's DATE and TIME, INT 1Ah, the CMOS and Setup set them; files written on the card get them.
 - **The boot screens:** the self test (the FRANK logo, the board, the parts as they come up, the memory counted up), then the system configuration table. A key skips them; `welcome=0` (or Setup) turns them off.
-- **Files:** Setup writes `/.config/dos/<board>/config.ini` (with `images=`, the images' directory, and the disks). Without it, `frankdos/config.ini` or a frank-386 card's `386/config.ini` is read. `/.config/dos/<board>/frankdos.ini` holds what frank-dos adds: `jit=`, `frk=`, `boot=sd` (boot from the SD card, which is then C:), `audio_out=`, `welcome=`.
+- **Files:** Setup writes `/.config/dos/<board>/config.ini` (with `images=`, the images' directory, and the disks). Without it, `frankdos/config.ini` or a frank-386 card's `386/config.ini` is read. `/.config/dos/<board>/frankdos.ini` holds what frank-dos adds: `jit=`, `frk=`, `boot=sd` (boot from the SD card, which is then C:), `audio_out=`, `welcome=`. Its lines win over config.ini's. When Setup saves, it takes the ones it sets itself (`jit=`, `frk=`, `audio_out=`, `welcome=`) out of `frankdos.ini`, so what you choose there holds.
 
 ## The host runner
 
@@ -94,6 +94,20 @@ sidecar/build-remote.sh HOST linux-x86_64 linux-aarch64 windows   # on a Linux h
 
 jit=4 translates a block only after it has run 16 times, and its SRAM code cache flushes when full. A sidecar removes the translation for one program: the host runner runs the program, translates every block it reaches the way the board would, and writes the result to `NAME.FRK`. Copied next to `NAME.EXE` on the card, it is read into PSRAM when DOS loads the program. The hottest blocks, by the host's counts, are copied into the SRAM code cache at once and stay there. The others run from PSRAM, where they lie. On the M2, with their sidecars and without: DOOM813H (real mode) 41.5 and 26.6 fps, Doom 286 26.8 and about 20 fps. The original DOOM 1.9 (32-bit, DOS/4GW, 320x200 at full detail) runs its demo3 at 27.6 fps with its sidecar, Sound Blaster effects and music, 33.8 without sound; the first 200 frames ran at about 5 fps on jit=2.
 
+What a sidecar brings depends on the game. It helps where the code that runs is larger than the SRAM code cache, or where new code keeps turning up:
+
+| Program (M2, 504 MHz) | Without | With its sidecar |
+|---|---|---|
+| Doom 286 | about 20 fps | 26.8 fps |
+| DOOM813H (real mode) | 26.6 fps | 41.5 fps |
+| Heretic 1.2 shareware | 5-6 pictures/s | 6-7 pictures/s |
+| Wolfenstein 3D | 35-37 fps | 35-37 fps (its hot code fits the cache as it is) |
+| Duke Nukem 3D 1.3D shareware | about 1 picture/s | none: it needs the store's memory for itself |
+
+Heretic and Duke are not playable at these speeds. They run correctly, but their code comes from PSRAM through a 16 KB cache.
+
+Programs packed with EXEPACK, PKLITE and the like can have a sidecar too: their blocks are recorded after the program has unpacked itself. Out Run needs `loadfix outrun`.
+
 Protected-mode programs are kept by the linear address their DOS extender loads them at. At another address their blocks aren't used, and the board translates them as it would without a sidecar.
 
 ```
@@ -102,7 +116,7 @@ tools/frk.py DIR 'cd doom286\rd213{42+12}286 -timedemo demo1\r' D213_286.EXE 60 
 ```
 
 - DIR is booted as C:, so the program must be inside it. The script quits once the program has ended. `build-host-frk/frankdos-host -frk OUT [-frkonly NAME]` does the same by hand, and `-frkcheck` reads a program's sidecar as the board would and compares each block with a fresh translation.
-- On the board they need `jit=4` and `frk=1536`, which are the defaults (`frankdos.ini`; `frk` is the store in KB, taken off the guest's RAM; Doom 286's sidecar is 975 KB). A bigger sidecar loads the blocks that ran most. `frk_pin=85` is the share of the code cache kept for the hottest blocks, `frk_hot=2` how often fcore must reach code that is already translated before it enters it. Programs without a sidecar use that memory for the blocks translated at run time. `~C frk~` shows what was loaded and used, and the last blocks the sidecar lacked.
+- On the board they need `jit=4` and `frk=1536`, which are the defaults. `frk` is the store in KB, taken off the guest's RAM. Setup's Sidecars Off (`frk=0`) gives that memory back to programs that need all of it, such as Duke Nukem 3D. A sidecar bigger than the store loads the blocks that ran most. `frk_pin=85` is the share of the code cache kept for the hottest blocks, `frk_hot=2` how often fcore must reach code that is already translated before it enters it. Programs without a sidecar use that memory for the blocks translated at run time. `~C frk~` shows what was loaded and used, and the last blocks the sidecar lacked.
 - A block is used only if its x86 bytes are still the ones the host saw, so a stale or wrong sidecar costs speed, not correctness. A sidecar made by a different build of the translator is refused (its source hash is in the file).
 - The program may load at another segment on the board. The words DOS relocated, and the MOVWs made from them, are patched for the difference. Blocks that copied a relocated word some other way are used only at the host's load segment.
 
@@ -126,7 +140,8 @@ The console takes these commands (USB CDC, or UART on HID builds):
 | `~C clock~` | the date and time, where they came from at boot, the card's saved copy |
 | `~C mem~`, `~C crumb~`, `~C bootinfo~`, `~C clocks~` | frank-sdk's: the heap, where the firmware was, why it restarted, the clocks |
 | `~C mouse DX DY BUTTONS~` | the PS/2 mouse moves (screen direction), buttons bit 0 left, 1 right, 2 middle |
-| `~C jit N~` | the CPU at the next boot: 0 the classic interpreter, 2 the fast loops, 4 the x86 JIT (frankdos.ini) |
+| `~C jit N~` | the CPU at the next boot: 0 the classic interpreter, 2 the fast loops, 4 the x86 JIT |
+| `~C frkkb N~` | the sidecars' store in KB at the next boot (0: none, its memory is the PC's) |
 | `~C ps~`, `~C ps0~` | the PC sampler's hottest code (`-DPC_SAMPLE=ON` builds), `tools/ps_sym.py` names it |
 
 Tools:

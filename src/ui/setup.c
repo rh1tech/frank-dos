@@ -77,6 +77,16 @@ static bool c_core(int dir) {
     return false;
 }
 
+/* the .FRK sidecars' store: off, its memory is the PC's (Duke Nukem 3D wants it) */
+#define FRK_KB 1536
+static void v_frk(char *o, int c) { snprintf(o, (size_t)c, "%s", on_off(config_get_frk())); }
+static bool c_frk(int dir) {
+    (void)dir;
+    config_set_frk(config_get_frk() ? 0 : FRK_KB);
+    changed_restart = true;
+    return false;
+}
+
 static void v_cpu(char *o, int c) { snprintf(o, (size_t)c, "%d86", config_get_cpu_gen()); }
 static bool c_cpu(int dir) {
     config_set_cpu_gen(3 + cycle(config_get_cpu_gen() - 3, 3, dir ? dir : 1));
@@ -254,6 +264,7 @@ static void clock_key(int keycode) {
 
 static const row_t rows[] = {
     {"CPU core", v_core, c_core, false},
+    {"Sidecars .FRK", v_frk, c_frk, false},
     {"CPU type", v_cpu, c_cpu, false},
     {"FPU", v_fpu, c_fpu, false},
     {"Sound output", v_audio, c_audio, false},
@@ -276,6 +287,8 @@ static const row_t rows[] = {
     {"Restart", v_restart, c_restart, false},
 };
 #define NROWS ((int)(sizeof rows / sizeof rows[0]))
+
+_Static_assert(NROWS + 3 <= OSD_ROWS, "the sheet fits the screen");
 
 /* ---- drawing ---- */
 
@@ -321,7 +334,7 @@ static void draw_row(int i, bool s) {
 }
 
 static void draw_all(void) {
-    const int h = NROWS + 4;
+    const int h = NROWS + 3;
     /* the double frame with its title */
     fill(1, 0, SHEET_W - 2, 0xCD, A_SHEET);
     fill(1, h - 1, SHEET_W - 2, 0xCD, A_SHEET);
@@ -339,11 +352,9 @@ static void draw_all(void) {
     fill(1, y, SHEET_W - 2, 0xC4, A_SHEET);
     put(SHEET_W - 1, y, 0xB6, A_SHEET);
     char s[64];
-    /* (one line: the Date and time row took the other; the SDK and the
-     * PSRAM are on the boot screens) */
-    fill(1, y + 1, SHEET_W - 2, ' ', A_SHEET);
-    snprintf(s, sizeof s, "frank-dos %s, %s, %d MHz", FW_VERSION, FRANK_BOARD_ID, FRANK_CPU_MHZ);
-    puts_at(LABEL_X, y + 1, s, A_DIM);
+    /* (in the rule: 25 lines hold no more) */
+    snprintf(s, sizeof s, " frank-dos %s, %s, %d MHz ", FW_VERSION, FRANK_BOARD_ID, FRANK_CPU_MHZ);
+    puts_at((SHEET_W - (int)strlen(s)) / 2, y, s, A_DIM);
     /* the keys, in the bottom line */
     fill(1, h - 1, SHEET_W - 2, 0xCD, A_SHEET);
     const char *hint = asking ? " Restart now? Enter  Esc later "
@@ -361,7 +372,7 @@ void setup_open(void) {
     asking = false;
     changed_restart = false;
     sx = (OSD_COLS - SHEET_W) / 2;
-    sy = (OSD_ROWS - (NROWS + 4)) / 2;
+    sy = (OSD_ROWS - (NROWS + 3)) / 2;
     editing = false;
     if (sel < 0 || sel >= NROWS) sel = 0;
     backdrop();

@@ -114,6 +114,9 @@ static void xj_l2_branch(const uint16_t *at, const void *target);
 #ifndef XJ_LINK_FREE
 #define XJ_LINK_FREE EXEC1_OVERLAY
 #endif
+#ifndef XJ_CUT
+#define XJ_CUT    8             /* (straight code is cut at a 64-byte line after so many: xj_translate_blk) */
+#endif
 #ifndef XJ_MAXI
 #define XJ_MAXI   32            /* instructions a block */
 #endif
@@ -151,23 +154,11 @@ struct xj_heat { uint16_t tag; uint8_t runs, n; };
 #endif
 #if EXEC1_OVERLAY
 /* (the board: in PSRAM under the kernel's data, taken off the guest's
- * memory at boot, as jit16.inc's store: xj_psram_init) */
+ * memory at boot: xj_psram_init, xj_l2.inc) */
 static struct xj_heat *xj_heat;
 static struct xj_blk *xj_blks;
 static uint16_t *xj_hash, *xj_mstart, *xj_mpool, *xj_pnext, *xj_blen;
 static struct xj_undo *xj_undo;
-void xj_psram_init(void *at)
-{
-	xj_blks = at;
-	xj_hash = (uint16_t *)(xj_blks + XJ_BLKS + XJ_FAR_BLKS);
-	xj_heat = (struct xj_heat *)(xj_hash + XJ_HASH);
-	xj_mstart = (uint16_t *)(xj_heat + XJ_HEAT);
-	xj_mpool = xj_mstart + XJ_BLKS + XJ_FAR_BLKS;
-	xj_pnext = xj_mpool + XJ_MPOOL;
-	xj_blen = xj_pnext + XJ_BLKS + XJ_FAR_BLKS;
-	xj_undo = (struct xj_undo *)(((uintptr_t)(xj_blen + XJ_BLKS + XJ_FAR_BLKS) + 3) & ~(uintptr_t)3);
-	memset(at, 0, XJ_PSRAM_BYTES);
-}
 #else
 static struct xj_heat xj_heat[XJ_HEAT];
 static struct xj_blk xj_blks[XJ_BLKS + XJ_FAR_BLKS];
@@ -1665,6 +1656,8 @@ static struct xj_blk *__attribute__((noinline)) xj_translate_blk(CPUI386 *cpu, u
 	const bool code32 = mode & 1;
 	const uint32_t ipmask = code32 ? 0xffffffffu : 0xffff;
 	uint32_t eip0 = lin - csbase;
+	int cut = 0;
+	uint32_t cut_eip = 0;
 	xj_insn ins[XJ_MAXI];
 	bool native[XJ_MAXI];
 	uint8_t live[XJ_MAXI + 1], use[XJ_MAXI], def[XJ_MAXI];
@@ -1686,11 +1679,24 @@ static struct xj_blk *__attribute__((noinline)) xj_translate_blk(CPUI386 *cpu, u
 			use[n] = F_ALL;
 			def[n] = 0;
 		}
+		if (!cut && n >= XJ_CUT && ((csbase + eip) ^ (csbase + eip - ins[n - 1].len)) >> 6) {
+			cut = n;
+			cut_eip = eip;
+		}
 		n++;
 		eip = (eip + d->len) & ipmask;
 		bytes += d->len;
 		if (xj_ends(d))
 			break;
+	}
+	/* Code that runs on without a branch is cut where a 64-byte line starts
+	 * (the first after XJ_CUT instructions), not at XJ_MAXI from wherever it
+	 * was entered: Heretic's column drawer is a loop unrolled 200 times and
+	 * entered anywhere, and each entry had its own blocks of the rest */
+	if (n == XJ_MAXI && cut && !xj_ends(&ins[n - 1])) {
+		n = cut;
+		eip = cut_eip;
+		bytes = (eip - eip0) & ipmask;
 	}
 	if (n == 0)
 		goto done;      /* (cpu_exec1's, every time: a block with none) */
