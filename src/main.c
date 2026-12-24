@@ -1053,8 +1053,10 @@ static void console_cmd(char *line) {
     else if (!strcmp(line, "vstat")) {         /* the HDMI line IRQ: its longest run since the last vstat */
         extern volatile uint32_t psxv_irq_max_us, psxv_resyncs, psxv_frame_count;
         extern volatile uint32_t psxv_late __attribute__((weak));     /* (HSTX's only) */
-        printf("vstat: frame %lu, line IRQ max %lu us, late %lu, resyncs %lu\n", (unsigned long)psxv_frame_count,
-               (unsigned long)psxv_irq_max_us, &psxv_late ? (unsigned long)psxv_late : 0ul, (unsigned long)psxv_resyncs);
+        extern volatile uint32_t video_out_missed __attribute__((weak));   /* (GFX_SPLIT's) */
+        printf("vstat: frame %lu, line IRQ max %lu us, late %lu, resyncs %lu, lines repeated %lu\n", (unsigned long)psxv_frame_count,
+               (unsigned long)psxv_irq_max_us, &psxv_late ? (unsigned long)psxv_late : 0ul, (unsigned long)psxv_resyncs,
+               &video_out_missed ? (unsigned long)video_out_missed : 0ul);
         psxv_irq_max_us = 0;
     }
     else if (!strcmp(line, "screen")) {        /* the text screen, as text */
@@ -1450,6 +1452,7 @@ static void __not_in_flash_func(core1_entry)(void) {
          * fades its palette) here, never in an interrupt: there it held
          * HDMI's line interrupt off until the output stopped */
         video_out_process_deferred();
+        video_out_prefetch();
 #if ADLIB_CORE1
         adlib_core1_poll(pc->adlib);    /* between FIFO refills: 16 samples a call */
 #endif

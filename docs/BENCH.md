@@ -348,3 +348,19 @@ The others with the same build, one run each: DOOM813H demo3 55.4 fps (was 41.5)
 - `MOVS` and the like through a null segment did the copy instead of raising #GP. The fuzzer's `-DFZ_SEG` found it.
 - Record a sidecar with the game's sound set up. Without it the sound mixer isn't in the file: Doom 1.9 flushed the cache 616 times in ten seconds.
 - **Known difference:** when an instruction's flags are overwritten by the next one, they aren't computed. If the program then patches that next instruction, it can see the old flags. The fuzzer meets it in patched code (`-DFZ_VOL`), one case in 80 for one seed.
+
+## The picture from the VGA memory's PSRAM part (2026-12-24)
+
+Dangerous Dave 2 (mode 0Dh) lost the HDMI signal while scrolling: its pages go round all 256 KB of the VGA's memory, and the last 63 KB are in PSRAM. The line interrupt read them itself, up to 35 us for a line of 31.7 us, and the output restarted every few seconds.
+
+The interrupt reads no PSRAM for the VGA's picture now. Core 1's loop copies those lines into 3 KB of SRAM ahead of the scan (`video_out_prefetch`); one that isn't there in time shows an earlier line again. The code cache is 4 KB smaller for it (114 KB).
+
+`tools/dos/evga.asm` scrolls through all of the memory with the CPU busy in PSRAM (`evga 0D`), 8 s each on the M2, HSTX:
+
+| mode | before: late lines, restarts | now: late, restarts | lines repeated |
+|---|---|---|---|
+| 0Dh, 0Eh (320x200, 640x200) | not measured | 0, 0 | 0 |
+| 10h (640x350) | 10,230, 96 | 0, 0 | 44,488 |
+| 12h (640x480) | 66,398, 264 | 0, 0 | 58,833 |
+
+(Before: a slower scroll, 40 words a step instead of 280.) In the two high modes a picture in the PSRAM part shows repeated lines when the CPU is busy; the signal stays. Dangerous Dave 2, played for two minutes: no restart, no line repeated. `~C vstat~` counts them.

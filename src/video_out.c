@@ -45,8 +45,6 @@ uint8_t gfx_buffer[GFX_LO_BYTES] __attribute__((aligned(4)));
 #else
 uint8_t gfx_buffer[GFX_BYTES] __attribute__((aligned(4)));
 #endif
-/* (a line's bytes that cross into GFX_SPLIT's PSRAM part, copied: gfx_run) */
-static uint32_t gfx_line_tmp[96];
 
 VGAState *vga_state;
 volatile uint32_t frame_update_request;
@@ -195,9 +193,14 @@ static void __time_critical_func(render_text_line)(uint32_t line, uint8_t *outpu
         nf_memset(output_buffer, 0, ROW_PIXELS);
         return;
     }
-    const uint32_t *text_row = (const uint32_t *)gfx_run(((uint32_t)frame_vram_offset << 2) +
-                                                        char_row * (uint32_t)text_stride_cells * 4u,
-                                                        (uint32_t)cols * 4u, (uint8_t *)gfx_line_tmp);
+    /* (B8000h's 32 KB are the first 64 KB here; a start address past the SRAM
+     * part shows black: no PSRAM in the line interrupt, scan_run) */
+    const uint32_t at = (((uint32_t)frame_vram_offset << 2) + char_row * (uint32_t)text_stride_cells * 4u) & (GFX_BYTES - 1);
+    if (at + (uint32_t)cols * 4u > sizeof gfx_buffer) {
+        nf_memset(output_buffer, 0, ROW_PIXELS);
+        return;
+    }
+    const uint32_t *text_row = (const uint32_t *)(gfx_buffer + at);
     const uint8_t bg_mask = text_blink ? 0x70 : 0xf0;
     for (int col = 0; col < cols; col++) {
         const uint16_t cell = (uint16_t)text_row[col];
@@ -230,33 +233,63 @@ static void __time_critical_func(render_text_line)(uint32_t line, uint8_t *outpu
     }
 }
 
+/* ---- a graphics line's bytes ----
+ * The line interrupt never reads the PSRAM part of the VGA memory: with
+ * core 0 keeping the QSPI busy a line took up to 35 us of its 31.7, and the
+ * HDMI output restarted (Dangerous Dave 2, whose pages go round all 256 KB).
+ * Core 1's loop copies those lines ahead of the scan (video_out_prefetch);
+ * one that isn't there in time shows the line before it again. */
+#if GFX_SPLIT
+#define SCAN_POOL 3072u
+static uint32_t scan_pool[SCAN_POOL / 4];
+static volatile uint32_t scan_tag[SCAN_POOL / 164];     /* what a slot holds: scan_key */
+static const uint32_t *scan_last = scan_pool;
+static volatile uint32_t scan_frame, scan_row;          /* the frame, the active line drawn now */
+volatile uint32_t video_out_missed;                     /* lines that weren't there */
+
+static __force_inline uint32_t scan_key(uint32_t off) { return off | (scan_frame << 18) | 1u; }
+static __force_inline uint32_t scan_size(void) { return gfx_submode == 6 ? 164 : 324; }
+
+static __force_inline const uint8_t *scan_run(uint32_t off, uint32_t src_line) {
+    off &= GFX_BYTES - 1;
+    const uint32_t n = scan_size();
+    if (off + n <= GFX_LO_BYTES) return gfx_buffer + off;
+    const uint32_t k = src_line % (SCAN_POOL / n);
+    if (scan_tag[k] == scan_key(off)) scan_last = scan_pool + k * (n / 4);
+    else video_out_missed++;
+    return (const uint8_t *)scan_last;
+}
+#else
+static __force_inline const uint8_t *scan_run(uint32_t off, uint32_t src_line) {
+    (void)src_line;
+    return gfx_buffer + off;
+}
+#endif
+
+static __force_inline uint32_t linear_src_line(uint32_t line) { return (gfx_height > 200) ? line : (line >> 1); }
+static __force_inline uint32_t linear_off(uint32_t src_line) {
+    const uint32_t off = gfx_line_offset, stride = off > 0 ? off << 1 : 80u;
+    const uint32_t a = frame_line_compare >= 0 && src_line >= (uint32_t)frame_line_compare
+                           ? (src_line - frame_line_compare) * stride
+                           : frame_vram_offset + src_line * stride;
+    return (a & 0xFFFF) << 2;
+}
+
 /* the line of a 256-colour mode, linear (13h: chain 4) */
 static void __time_critical_func(render_gfx_line_from_sram)(uint32_t line, uint8_t *output_buffer) {
-    const uint32_t src_line = (gfx_height > 200) ? line : (line >> 1);
+    const uint32_t src_line = linear_src_line(line);
     if (src_line >= (uint32_t)(gfx_height > 0 ? gfx_height : 200)) {
         nf_memset(output_buffer, 0, ROW_PIXELS);
         return;
     }
-    const uint32_t off = gfx_line_offset;
-    const uint32_t stride = off > 0 ? off << 1 : 80u;
-    uint32_t offset;
-    if (frame_line_compare >= 0 && src_line >= (uint32_t)frame_line_compare)
-        offset = (src_line - frame_line_compare) * stride;
-    else
-        offset = frame_vram_offset + src_line * stride;
-    offset &= 0xFFFF;
-    const uint8_t *src = gfx_run(offset << 2, ROW_PIXELS, (uint8_t *)gfx_line_tmp);
-    copy_row(output_buffer, src);
+    copy_row(output_buffer, scan_run(linear_off(src_line), src_line));
 }
 
-/* Mode X (256 colours, unchained): the planes are interleaved by dword */
-static void __time_critical_func(render_gfx_line_vga_planar256)(uint32_t line, uint8_t *output_buffer) {
+static __force_inline uint32_t planar256_src_line(uint32_t line) {
+    return (gfx_height * 2 <= active_end - active_start) ? (line >> 1) : line;
+}
+static __force_inline uint32_t planar256_off(uint32_t line, uint32_t src_line) {
     const int active_lines = active_end - active_start;
-    const uint32_t src_line = (gfx_height * 2 <= active_lines) ? (line >> 1) : line;
-    if (src_line >= (uint32_t)gfx_height) {
-        nf_memset(output_buffer, 0, ROW_PIXELS);
-        return;
-    }
     const uint32_t stride = gfx_line_offset > 0 ? (uint32_t)gfx_line_offset * 2u : 80u;
     uint32_t base;
     /* the line compare is in display lines (as `line`) */
@@ -267,9 +300,17 @@ static void __time_critical_func(render_gfx_line_vga_planar256)(uint32_t line, u
     } else {
         base = frame_vram_offset + src_line * stride;
     }
-    base &= 0xFFFF;
-    const uint8_t *src = gfx_run(base << 2, ROW_PIXELS, (uint8_t *)gfx_line_tmp);
-    copy_row(output_buffer, src);
+    return (base & 0xFFFF) << 2;
+}
+
+/* Mode X (256 colours, unchained): the planes are interleaved by dword */
+static void __time_critical_func(render_gfx_line_vga_planar256)(uint32_t line, uint8_t *output_buffer) {
+    const uint32_t src_line = planar256_src_line(line);
+    if (src_line >= (uint32_t)gfx_height) {
+        nf_memset(output_buffer, 0, ROW_PIXELS);
+        return;
+    }
+    copy_row(output_buffer, scan_run(planar256_off(line, src_line), src_line));
 }
 
 /* the OSD (src/ui/osd.c), the whole screen: 80x25 cells of the 16 colours */
@@ -382,7 +423,7 @@ static __force_inline uint32_t ega_src_line(uint32_t line, int height) {
     return line;
 }
 
-static __force_inline const uint32_t *ega_line_src(uint32_t src_line) {
+static __force_inline uint32_t ega_off(uint32_t src_line) {
     const uint32_t gfx_width8 = gfx_width >> 3;
     const uint32_t stride = gfx_line_offset > 0 ? (gfx_line_offset << 1) : gfx_width8;
     uint32_t offset;
@@ -390,8 +431,10 @@ static __force_inline const uint32_t *ega_line_src(uint32_t src_line) {
         offset = (src_line - frame_line_compare) * stride;
     else
         offset = frame_vram_offset + src_line * stride;
-    offset &= 0xFFFF;
-    return (const uint32_t *)gfx_run(offset << 2, 81 * 4, (uint8_t *)gfx_line_tmp);
+    return (offset & 0xFFFF) << 2;
+}
+static __force_inline const uint32_t *ega_line_src(uint32_t src_line) {
+    return (const uint32_t *)scan_run(ega_off(src_line), src_line);
 }
 
 /* EGA 16 colours, 320 wide: each pixel an index (doubled by its entry) */
@@ -442,6 +485,45 @@ static void __time_critical_func(render_gfx_line_ega640)(uint32_t line, uint8_t 
     for (int i = words * 4; i < ROW_PIXELS; i++) ob(0);
 }
 
+/* ---- the PSRAM part's lines, ahead of the scan (core 1's loop) ---- */
+
+void __not_in_flash_func(video_out_prefetch)(void) {
+#if GFX_SPLIT
+    static uint32_t frame, next;        /* (next: the active line to look at) */
+    if (current_mode != 2 || gfx_submode == 1 || gfx_submode == 4) return;
+    if (frame != scan_frame) {
+        frame = scan_frame;
+        next = 0;
+    }
+    const uint32_t n = scan_size(), slots = SCAN_POOL / n, lines = (uint32_t)(active_end - active_start);
+    for (;;) {
+        const uint32_t now = scan_row;
+        if (next < now) next = now;
+        if (next >= lines) return;
+        uint32_t s, s0, off;
+        switch (gfx_submode) {
+        case 2: case 6: {
+            const int h = gfx_height > 0 ? gfx_height : 200;
+            s = ega_src_line(next, h), s0 = ega_src_line(now, h), off = ega_off(s);
+            break;
+        }
+        case 5: s = planar256_src_line(next), s0 = planar256_src_line(now), off = planar256_off(next, s); break;
+        default: s = linear_src_line(next), s0 = linear_src_line(now), off = linear_off(s); break;
+        }
+        if (s >= s0 + slots - 1) return;        /* (the slot is still to be shown) */
+        next++;
+        const uint32_t k = s % slots, key = off | (frame << 18) | 1u;
+        if (off + n <= GFX_LO_BYTES || scan_tag[k] == key) continue;
+        scan_tag[k] = 0;
+        __dmb();
+        uint32_t *to = scan_pool + k * (n / 4);
+        for (uint32_t i = 0; i < n; i += 4) to[i / 4] = *(const uint32_t *)gfx_at((off + i) & (GFX_BYTES - 1));
+        __dmb();
+        scan_tag[k] = key;
+    }
+#endif
+}
+
 /* ---- frank_video's callbacks (core 1, the line interrupt) ---- */
 
 static uint8_t row8[ROW_PIXELS] __attribute__((aligned(4)));
@@ -459,6 +541,9 @@ static const uint8_t *__time_critical_func(on_row)(uint32_t row) {
     }
     if (row < (uint32_t)active_start || row >= (uint32_t)active_end) return NULL;
     const uint32_t line = row - active_start;
+#if GFX_SPLIT
+    scan_row = line;
+#endif
     switch (current_mode) {
     case 1:
         render_text_line(line, row8);
@@ -495,6 +580,10 @@ static void __time_critical_func(on_vsync)(void) {
     const int lc = (int)cr[0x18] | (((int)cr[0x07] & 0x10) << 4) | (((int)cr[0x09] & 0x40) << 3);
     frame_line_compare = (lc > 0 && lc < N_LINES_VISIBLE) ? lc : -1;
     frame_update_request = 1;
+#if GFX_SPLIT
+    scan_row = 0;
+    scan_frame++;
+#endif
 }
 
 /* ---- the frame's work, after the vblank (core 1, out of the line IRQ) ---- */

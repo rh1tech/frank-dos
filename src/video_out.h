@@ -18,6 +18,7 @@ void video_out_start(void);
 void video_out_set_vga_state(VGAState *s);
 /* the frame's work after the vblank: mode, cursor, the colour table (core 1, often) */
 void video_out_process_deferred(void);
+void video_out_prefetch(void);         /* (core 1's loop, as often as it can) */
 /* the picture shown now is made from SRAM alone (text, the VGA's own memory):
  * it can go on while the flash and the PSRAM can't be read */
 bool video_out_sram_only(void);

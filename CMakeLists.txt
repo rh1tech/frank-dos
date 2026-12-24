@@ -54,7 +54,7 @@ set(AUTOTYPE "" CACHE STRING "Keys to type into the guest after boot")
 # (the same boot heap everywhere: PIO HDMI takes 6 KB more SRAM than HSTX, its
 # 4 KB stack and 2 KB of tables out of the scratch banks; a USB host on
 # PIO-USB, Z0's keyboard, 20 KB, on the native port 4 KB)
-set(XJ_CODE_BYTES_DEFAULT 120832)
+set(XJ_CODE_BYTES_DEFAULT 116736)
 if(FRANK_HDMI_BACKEND STREQUAL "pio")
     math(EXPR XJ_CODE_BYTES_DEFAULT "${XJ_CODE_BYTES_DEFAULT} - 6144")
 endif()
