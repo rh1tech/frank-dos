@@ -4,11 +4,54 @@
 
 # FRANK DOS
 
-Native DOS for the RP2350: the FreeDOS kernel, the BIOS and the DOS services run as ARM code. x86 programs run on an i386 core with three engines: an x86 to Thumb-2 JIT (`jit=4`, the default, src/fcore and src/xjit), the fast loops (`jit=2`) and frank-386's classic interpreter (`jit=0`). A [sidecar](#frk-sidecars-programs-translated-ahead), made on a PC by [FRANK Sidecar](#frank-sidecar), gives a program its translation ahead of time. Native ARM programs (EZ format) run directly on the M33.
+DOS for the RP2350: a small FRANK board with a monitor, a keyboard and an SD card is a DOS PC. It runs DOS programs and games from the card, with Sound Blaster and AdLib sound, at the speed of a 386 or 486.
 
-Built on [frank-sdk](https://github.com/rh1tech/frank-sdk) (the `frank-sdk` submodule): its board definitions, HDMI (HSTX or PIO), sound (I2S or HDMI), PS/2 and USB input, the SD card and the console. Boards: M2, M1, OP (Olimex PICO-PC), Z0, and the FRANK Next master (NA rev A, NB rev B). Guest RAM is in PSRAM; files come from the SD card.
+It is not a PC emulator with a DOS inside. The FreeDOS kernel, the BIOS and the DOS services run as ARM code; only the programs are x86, and a translator (an x86 to Thumb-2 JIT) turns them into ARM code as they run. A [sidecar](#frk-sidecars-programs-translated-ahead), made on a PC by [FRANK Sidecar](#frank-sidecar), gives a program its translation ahead of time. Native ARM programs (EZ format) run directly on the chip.
+
+| | |
+|---|---|
+| ![The self test](screenshots/boot.png) | ![The system configuration](screenshots/system.png) |
+| ![Setup](screenshots/setup.png) | ![Prince of Persia](screenshots/prince.png) |
+| ![Doom 1.9](screenshots/doom.png) | ![Wolfenstein 3D](screenshots/wolf3d.png) |
+| ![The Secret of Monkey Island](screenshots/monkey.png) | |
+
+Taken from the HDMI output of a FRANK PGA with FRANK DOS 1.00.
+
+## Boards
+
+| Board | Image | Picture | Sound | Keyboard and mouse | Tested |
+|---|---|---|---|---|---|
+| FRANK M2, FRANK PGA (Murmulator 2.0 pinout) | `m2_frank-dos_A_BB.uf2` | HDMI (HSTX) | HDMI, TDA1387 I2S DAC | USB, PS/2 | yes |
+| Waveshare RP2350-PiZero | `z0_frank-dos_A_BB.uf2` | HDMI (PIO) | HDMI, a PCM5102A I2S module, or a PCM5122 HAT | USB, both ports | yes |
+| Murmulator 1 pinout with a Pico 2 | `m1_frank-dos_A_BB.uf2` | HDMI (PIO) | HDMI, TDA1387 I2S DAC | USB, PS/2 | built, not run |
+| Olimex PICO-PC with a Pico 2 | `op_frank-dos_A_BB.uf2` | HDMI (HSTX) | HDMI | USB, PS/2 | built, not run |
+| FRANK Next rev A (the master) | `na_frank-dos_A_BB.uf2` | HDMI (HSTX) | HDMI, TLV320 codec | USB (its hub) | built, not run |
+| FRANK Next rev B (the master) | `nb_frank-dos_A_BB.uf2` | HDMI (HSTX) | HDMI, TLV320 codec | USB (its hub) | built, not run |
+
+Every board needs 8 MB of PSRAM. The RP2350 runs overclocked at 504 MHz.
+
+| | |
+|---|---|
+| CPU for the programs | 386 to 586 with a 387, real and protected mode (DOS/4GW) |
+| Memory | 640 KB and up to 7 MB of extended memory (XMS) |
+| Picture | 640×480 at 60 Hz: text, CGA, EGA, VGA and Mode X |
+| Sound | Sound Blaster 16, AdLib (OPL), PC speaker, Tandy, Covox, Disney Sound Source, MPU-401 |
+| Disks | the SD card (FAT32 or exFAT) as C: or H:, hard disk images, floppy images |
+
+## Installing
+
+1. Download your board's `.uf2` and `frank-dos_sdcard_A_BB.zip` from [Releases](https://github.com/rh1tech/frank-dos/releases).
+2. Unpack the ZIP to the root of a FAT32 or exFAT card. The card is then drive C:. Put each game in its own folder in `GAMES`. No game is included.
+3. Hold BOOTSEL, plug the board in, and copy the `.uf2` to the drive that appears.
+4. Put the card in and start the board. **Ctrl+Alt+F12** opens Setup, **Ctrl+Alt+F11** the Disk Manager.
+
+A card made for frank-386 works as it is: leave out `frankdos/frankdos.ini`, and its images are C: and D:. To update the firmware later, choose Restart to BOOTSEL in Setup.
+
+Big games load slowly: the registered Doom 1.9 takes about a minute to start from the card.
 
 ## How it fits together
+
+Built on [frank-sdk](https://github.com/rh1tech/frank-sdk) (the `frank-sdk` submodule): its board definitions, HDMI (HSTX or PIO), sound (I2S or HDMI), PS/2 and USB input, the SD card and the console. Guest RAM is in PSRAM; files come from the SD card. The x86 core has three engines: the JIT (`jit=4`, the default, src/fcore and src/xjit), the fast loops (`jit=2`) and frank-386's classic interpreter (`jit=0`).
 
 ```
 core 0: x86 core (classic interpreter / fast loops / fcore + xjit, one SRAM overlay)
@@ -36,10 +79,16 @@ core 1: HDMI scan-out, audio mixing, OPL synthesis
 git submodule update --init  # frank-sdk
 ./build.sh M2                # build-m2/m2_frank-dos.uf2; boards: M2 M1 OP Z0 NA NB
 ./build.sh M2 -pio           # HDMI through PIO instead of HSTX (build-m2-pio)
+./build.sh M2 -vga           # VGA through the board's resistor ladder (build-m2-vga)
 ./build.sh NA -uart          # the console on the UART, the USB port a host for keyboards
 ./build.sh M2 -clean         # a fresh build directory
+./release.sh [A.BB]          # the release images of every board, and the SD card's ZIP, in release/
 ./flash.sh                   # the newest build: ~BOOT~ over the console, then picotool; SWD fallback
 ```
+
+It needs the Pico SDK 2.2.0 (`~/pico/pico-sdk` or `PICO_SDK_PATH`), the Arm GNU toolchain, CMake, Ninja, nasm and Python 3. `build.sh` alone makes a development image: its console is on the USB port, so a USB keyboard works only in the `-uart` and the release images.
+
+VGA has 64 colours, and dithers the rest. There is no sound over it: use the I2S DAC. It was run on the FRANK PGA; the releases are HDMI.
 
 `flash.sh` falls back to `tools/swd_bootsel.sh` when the firmware doesn't answer on its console. That script asks the boot ROM, over the debug probe, to reboot into BOOTSEL; nothing is written to flash over SWD.
 
@@ -139,7 +188,7 @@ The console takes these commands (USB CDC, or UART on HID builds):
 | `~BOOT~`, `~RST~` | BOOTSEL, reset |
 | `~C regs~` | the guest CPU, the BIOS's counters, the kernel's coroutines (with code addresses for addr2line) |
 | `~C screen~` | the text screen, as text |
-| `~C type TEXT~` | types into the guest; `\r` is Enter, `{N}` a raw keycode, `{M+N}` N with M held (`{29+24}` is Ctrl+O) |
+| `~C type TEXT~` | types into the guest; `{N}` is a raw keycode (`{28}` is Enter), `{M+N}` N with M held (`{29+24}` is Ctrl+O) |
 | `~C cat PATH~`, `~C rm PATH~`, `~C put PATH SIZE~` | files on the card (`tools/upload.py` uses `put`) |
 | `~C cds~`, `~C dbg21 N~`, `~C dbg13 N~`, `~C jit~` | the kernel's drives, INT 21h and INT 13h traces, the JIT's counters |
 | `~C key N~`, `~C key L+M+N~` | a key as from the keyboard, hotkeys included (`29+56+88` is Ctrl+Alt+F12: Setup) |
@@ -159,7 +208,7 @@ Tools:
 - `tools/capture.sh`: grabs the HDMI picture ("USB Video"); the HDMI audio is "USB Digital Audio".
 - `tools/bench.py` and `tools/doom286_run.py`: drive DOS and the benchmarks. Results are in `docs/BENCH.md`.
 
-## Status (2026-12-13)
+## Status (1.00, 2026-12-25)
 
 **Working:**
 - The native BIOS, and a guest MS-DOS booted on it.
@@ -171,7 +220,7 @@ Tools:
 - The PS/2 mouse: INT 15h C2h and IRQ 12 in the BIOS, so CTMOUSE (or any PS/2 mouse driver) works. `~C mouse DX DY BUTTONS~` moves it from the console; `tools/dos/mtest.asm` shows what INT 33h reports.
 
 **Not yet:**
-- **Z0, M1, OP and the Next on frank-sdk:** they build; only the M2 (HSTX and PIO HDMI) has been run.
+- **M1, OP and the Next on frank-sdk:** they build, but have not been run; the M2 pinout (HSTX and PIO HDMI, VGA) and the PiZero have.
 - **`H:\DOOM19\DOOM.EXE`** (an ARM build of Doom; `DOOMARM.EXE` plays) stops with "Insufficient PSRAM for DOOM zone!".
 
 **Measured and set aside** (docs/BENCH.md):
@@ -180,6 +229,26 @@ Tools:
 - **Hot code pages in SRAM:** no change.
 - **frank-react's fast-loop layout:** 59% slower on DOS/4GW Doom.
 
-## Licences
+## Credits
 
-MIT for frank-dos's own code; the FreeDOS kernel parts are GPL-2.0-or-later. Derived from frank-386 / murm386 (Mikhail Matveev, DnCraptor), frank-react, tiny386 (Chunhui He) and FreeDOS.
+- **[DnCraptor](https://github.com/DnCraptor)**: the ARM port of the FreeDOS kernel (murm386), the EZ native applications, much of the RP2350 platform code, and frank-386 together with Mikhail Matveev
+- **[FreeDOS](https://www.freedos.org/)**: Pat Villani, Bart Oldeman, Jeremy Davis and the FreeDOS kernel team; Tim Norman and others, FreeCOM; the authors of EDIT, MEM, XCOPY, DELTREE and CuteMouse
+- **[Chunhui He](https://github.com/hchunhui/tiny386)**: tiny386, the i386 core and PC devices that frank-386 grew from
+- **Fabrice Bellard, Vassili Karpov** and others: the PC devices from QEMU and TinyEMU inside tiny386
+- **[Mitsutaka Okazaki](https://github.com/digital-sound-antiques/emu8950)**: emu8950, the OPL synthesis; **Graham Sanderson**: its version for the RP2 chips
+- **[xrip](https://github.com/xrip/pico-286)**: pico-286, disk management and VGA ideas
+- **Ben Hoyt**: inih; **ChaN**: FatFs; **sekigon-gonnoc**: Pico-PIO-USB; **Raspberry Pi Ltd**: the Pico SDK
+- **Vsevolod Volkov**: Volkov Commander
+
+FRANK DOS, its BIOS, its translator and the boards: **Mikhail Matveev** ([rh1.tech](https://rh1.tech), xtreme@rh1.tech).
+
+## Copyright and licences
+
+Copyright © 2026 Mikhail Matveev and DnCraptor.
+
+- FRANK DOS's own code is under the **MIT** licence ([`LICENSE`](LICENSE), with the third-party notices), apart from the few files marked **GPL-3.0-or-later** (`src/wallclock.c`, `src/wallclock.h`, `tools/capture.sh`).
+- The FreeDOS kernel and FreeCOM parts (`src/fdos`) are **GPL-2.0-or-later** ([the text](floppy/COPYING.TXT)).
+- A firmware image contains all of these, so an image as a whole is distributed under the **GPL-3.0-or-later**. Its source is this repository at the release's tag, with its `frank-sdk` submodule.
+- On the system diskette and in `sdcard/DOS`, Volkov Commander is under the BSD licence (`VC_LIC.TXT`) and the FreeDOS programs under the GPL-2.0.
+
+DOS programs and games belong to their owners. None are included; the screenshots only show them running.

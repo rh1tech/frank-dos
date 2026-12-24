@@ -63,6 +63,21 @@ This project incorporates code from the following projects:
    RP2350 SDK and libraries
    License: BSD 3-Clause
 
+8. FreeDOS kernel and FreeCOM (https://www.freedos.org/), DnCraptor's ARM port
+   Copyright (c) 1994-2005 Pasquale J. Villani, Tim Norman and others
+   src/fdos: the DOS kernel and the command shell
+   License: GNU GPL v2 or later (floppy/COPYING.TXT)
+
+9. emu8950 (https://github.com/digital-sound-antiques/emu8950)
+   Copyright (c) 2001-2020 Mitsutaka Okazaki
+   Copyright (c) 2021-2022 Graham Sanderson
+   src/emu8950: OPL synthesis
+   License: MIT
+
+A few of FRANK DOS's own files are marked GPL-3.0-or-later. A firmware image
+contains these and the GPL parts, so an image as a whole is under the
+GNU GPL v3 or later (https://www.gnu.org/licenses/gpl-3.0.html).
+
 ---
 
 BSD 3-Clause License (for Tiny386):
