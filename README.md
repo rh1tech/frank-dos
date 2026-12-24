@@ -1,3 +1,7 @@
+<a href="https://frank2350.com/"><img src="https://raw.githubusercontent.com/rh1tech/frank/master/.github/frank-banner.svg" alt="FRANK: small boards that run old computers and consoles. frank2350.com, rh1.tech, by Mikhail Matveev" width="100%"></a>
+
+<p align="center"><a href="https://frank2350.com/"><b>frank2350.com</b></a> · <a href="https://frank2350.com/firmware">All firmware</a> · <a href="https://rh1.tech/">rh1.tech</a></p>
+
 # FRANK DOS
 
 Native DOS for the RP2350: the FreeDOS kernel, the BIOS and the DOS services run as ARM code. x86 programs run on an i386 core with three engines: an x86 to Thumb-2 JIT (`jit=4`, the default, src/fcore and src/xjit), the fast loops (`jit=2`) and frank-386's classic interpreter (`jit=0`). A [sidecar](#frk-sidecars-programs-translated-ahead), made on a PC by [FRANK Sidecar](#frank-sidecar), gives a program its translation ahead of time. Native ARM programs (EZ format) run directly on the M33.
