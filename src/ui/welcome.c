@@ -267,7 +267,7 @@ static void config_table(void) {
     cell_pair(rx, bot, rw, "Sound", audio_output_name());
     card_info(v, sizeof v);
     cell_pair(rx, bot + 1, rw, "SD Card", v);
-    cell_pair(rx, bot + 2, rw, "SD Card Drive", config_get_redirector() ? "H:" : "None");
+    cell_pair(rx, bot + 2, rw, "SD Card Drive", config_get_boot_sd() ? "C:" : config_get_redirector() ? "H:" : "None");
     cell_pair(rx, bot + 3, rw, "Serial Port", console_name());
     cell_pair(rx, bot + 4, rw, "Mouse", config_get_mouse() ? "PS/2" : "None");
     hle_set_post_text(table);

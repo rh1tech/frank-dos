@@ -24,7 +24,7 @@ core 1: HDMI scan-out, audio mixing, OPL synthesis
   - The kernel's data sits in PSRAM too (`0x117C0000`, linker region `PSRAM_FDOS`), because SRAM is full.
 - **Disk images** are opened through FatFs, for writing too (read-only when the file is). A card set up for frank-386 is used as it is: its `386/config.ini` and images (C:, D:). Writes go into the image at once and are flushed a quarter of a second after writing stops.
 - **The SD card** itself is drive H: from the start, through frank-386's redirector: the shell maps it before AUTOEXEC.BAT (`src/fdos/sddrive.c`), as `mapdrive` did (which still works, and changes nothing).
-- **Booting from the SD card:** with `boot=sd` in `frankdos.ini`, no hard disk image is attached and the card's own FAT is C:. The kernel boots from it: CONFIG.SYS and AUTOEXEC.BAT are read from the card's root. Floppy images stay A: and B:.
+- **Booting from the SD card:** with `boot=sd` in `frankdos.ini` (the board's own, or `frankdos/frankdos.ini`, of which only that line is read), no hard disk image is attached and the card's own FAT is C:. The kernel boots from it: CONFIG.SYS and AUTOEXEC.BAT are read from the card's root. Floppy images stay A: and B:.
 
 ## Building and flashing
 
@@ -40,6 +40,12 @@ git submodule update --init  # frank-sdk
 `flash.sh` falls back to `tools/swd_bootsel.sh` when the firmware doesn't answer on its console. That script asks the boot ROM, over the debug probe, to reboot into BOOTSEL; nothing is written to flash over SWD.
 
 Z0 and M1 (and `-pio` builds) send HDMI through PIO, which takes both scratch banks: there core 0's stack is the top 4 KB of main RAM, and jit=4's code cache is 6 KB smaller (Z0, whose keyboard is on PIO-USB host, 26 KB smaller) so every board boots with the same heap.
+
+## The SD card
+
+Copy what is in [`sdcard/`](sdcard) to the root of a FAT32 or exFAT card: the card is then C:, with the start-up files, a `DOS` folder of tools and a `GAMES` folder for yours. It needs no disk images. For a card that has them, leave out `frankdos/frankdos.ini`; the card is then H:.
+
+[`sidecars/`](sidecars) has ready sidecars for five games, and says which versions of the games they fit.
 
 ## Settings
 

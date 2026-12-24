@@ -619,20 +619,31 @@ static void load_default_config(void) {
 /* FRANK DOS's own settings over whatever config.ini was read (a card set up
  * for frank-386 keeps its config.ini): CONFIG_PLATFORM_DIR/frankdos.ini,
  * the [frank-386] keys (jit=, cpu_freq=, psram_freq=, ...) */
-static void frankdos_overrides(void) {
+static void ini_override(const char *path, int (*fn)(void *, const char *, const char *, const char *)) {
     FIL *const fpp = &util_fil;
-    if (f_open(fpp, CONFIG_PLATFORM_DIR "/frankdos.ini", FA_READ) != FR_OK)
+    if (f_open(fpp, path, FA_READ) != FR_OK)
         return;
     FSIZE_t size = f_size(fpp);
     char *content = malloc(size + 1);
     UINT n = 0;
     if (content && f_read(fpp, content, size, &n) == FR_OK) {
         content[n] = '\0';
-        ini_parse_string(content, parse_frank_386_ini, NULL);
-        DBG_PRINT("  Loaded " CONFIG_PLATFORM_DIR "/frankdos.ini\n");
+        ini_parse_string(content, fn, NULL);
+        DBG_PRINT("  Loaded %s\n", path);
     }
     free(content);
     f_close(fpp);
+}
+
+/* frankdos/frankdos.ini, any board's and not in a hidden folder (sdcard/ has
+ * it): boot= alone, as Setup's own settings are to win over it */
+static int parse_boot_ini(void *user, const char *section, const char *name, const char *value) {
+    return strcmp(name, "boot") ? 1 : parse_frank_386_ini(user, section, name, value);
+}
+
+static void frankdos_overrides(void) {
+    ini_override(CONFIG_LEGACY_DIR "/frankdos.ini", parse_boot_ini);
+    ini_override(CONFIG_PLATFORM_DIR "/frankdos.ini", parse_frank_386_ini);
 }
 
 /* where the config's disk images are (the directory its names are relative to) */
