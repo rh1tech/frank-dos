@@ -83,6 +83,8 @@ static uint8_t to_ascii(uint8_t scan, bool shift, bool ctrl, bool caps, bool num
 	case 0x1C: return ctrl ? 0x0A : 0x0D;
 	case 0x39: return ' ';
 	}
+	if (scan == 0x56)       /* (the 102nd key: \| as on the US layout) */
+		scan = 0x2B;
 	if (scan >= sizeof normal)
 		return 0;
 	if (ctrl) {
