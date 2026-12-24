@@ -244,7 +244,7 @@ FRANK DOS, its BIOS, its translator and the boards: **Mikhail Matveev** ([rh1.te
 
 ## Copyright and licences
 
-Copyright © 2026 Mikhail Matveev and DnCraptor.
+Copyright © 2026 Mikhail Matveev.
 
 - FRANK DOS's own code is under the **MIT** licence ([`LICENSE`](LICENSE), with the third-party notices), apart from the few files marked **GPL-3.0-or-later** (`src/wallclock.c`, `src/wallclock.h`, `tools/capture.sh`).
 - The FreeDOS kernel and FreeCOM parts (`src/fdos`) are **GPL-2.0-or-later** ([the text](floppy/COPYING.TXT)).
