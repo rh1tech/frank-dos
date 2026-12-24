@@ -324,3 +324,27 @@ The whole demo with the last: 3863 gametics in 4904 realtics, **27.6 fps** (I2S)
 - The synth ran on core 1, but from the flash: sixteen copies of one loop, 19 KB, through the 16 KB XIP cache that the emulated CPU's memory goes through too. Any AdLib music cost the CPU a third of its speed. Now one loop of 3 KB in SRAM renders runs of samples between the envelope's steps (slot_render.cpp); its buffers, 64 samples instead of 1024, pay for it. `sh tools/opltest.sh` hashes 19 M samples of random notes: the old renderer's.
 - `write_audio` read up to 512 bytes through the DMA at every step and kept what the full ring had room for: 4% of the CPU.
 - The PC sampler names the x86 blocks of the code cache's buckets (`~C ps~`); `-DPS_FSHIFT=8 -DPS_FSPAN=0x00140000u` gives 256-byte flash buckets.
+
+## Heretic (2026-12-24)
+
+Heretic 1.2 shareware, `heretic -timedemo demo2` on M2 at 504 MHz, its sidecar on the card, fps by the game's own clock. The timed stretch is about 30 seconds from the start, not the whole demo.
+
+| | fps |
+|---|---|
+| shorter flat accesses, the sidecar in PSRAM or flash | 7.05 |
+| the hottest blocks also in the VGA's unused SRAM | 10.9 |
+| DIV/IDIV, segment loads without the interpreter | 11.25 |
+| the search for patched RETs | 11.8 |
+| the regular build (a larger code cache than the profiling one above) | 12.27 |
+| SHLD/SHRD with their flags, the sidecar recorded again | **12.82** |
+
+The others with the same build, one run each: DOOM813H demo3 55.4 fps (was 41.5), Doom 286 demo1 27.8 (26.8), Doom 1.9 demo3 with sound 28 to 37 by hundreds of page flips, 1400 flips (the whole demo was 27.6), Wolfenstein 3D 37 while turning (35 to 37).
+
+- **Flat accesses:** `xj_wok[page]` now says "RAM, and no code in this page or the next", so one look-up covers an access that crosses a page. 25.7 to 23.1 Thumb bytes for each x86 instruction.
+- **The VGA's SRAM:** mode 13h shows 64 KB of the VGA's memory. After 100 ms in it the rest is lent to the translated code (527 more blocks, 124 KB; 91.5% to 98.4% of the instructions run from SRAM). An access above 64 KB, a mode change or a native program's video buffer takes it back. `~C frklend 0~` turns it off, `~C frklend 2~` takes it back all the time, as a test: 130 times in a run, and the pictures were the same.
+- **The flash store:** a sidecar that needs more than half of the PSRAM store is copied to the flash at the program's first start (about 60 KB a second, with a progress bar) and used from there. While a sector is written, core 1 waits in SRAM with HDMI's line interrupt alone (`core1_quiet`), so the text picture stays: no late line or resync in three copies filmed, HSTX and PIO. In a graphics mode the picture still goes out. A build with `-DFLS_MPU` makes a stray read of the flash or PSRAM there fault. The copy works in the emptied code cache: the regular build has 2 KB of heap left, and a malloc there panicked. The PSRAM store then holds the blocks translated on the board.
+- **Pins that don't fit:** when the cache is flushed too often, the share for pinned blocks is halved instead of the sidecar being given up.
+- `SHLD`/`SHRD r32, r32, imm` with flags read later: 38% of the instructions one of the interpreter's two paths still ran (20,000 a second in all).
+- `MOVS` and the like through a null segment did the copy instead of raising #GP. The fuzzer's `-DFZ_SEG` found it.
+- Record a sidecar with the game's sound set up. Without it the sound mixer isn't in the file: Doom 1.9 flushed the cache 616 times in ten seconds.
+- **Known difference:** when an instruction's flags are overwritten by the next one, they aren't computed. If the program then patches that next instruction, it can see the old flags. The fuzzer meets it in patched code (`-DFZ_VOL`), one case in 80 for one seed.

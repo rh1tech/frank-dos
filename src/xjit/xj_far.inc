@@ -30,9 +30,14 @@ static inline bool xj_isfar(const void *p)
 /* the links into what a flush takes, newest last: where, how many
  * halfwords, what was there */
 struct xj_undo { uint16_t *at; uint16_t n, was[5]; };
-#define XJ_UNDO 4096u
+#define XJ_UNDO 1024u                   /* (Heretic: 51 at once; DOOM813H: past 512) */
 static struct xj_undo *xj_undo;
 static unsigned xj_nundo;
+/* The links into the VGA's memory (frk_pin_vga's blocks) from what stays
+ * when that goes back: noted apart, through any flush. */
+#define XJ_LENTL 1536u
+static struct xj_undo *xj_lentl;
+static unsigned xj_nlentl;
 
 static void xj_link_undo(void)
 {
@@ -45,12 +50,43 @@ static void xj_link_undo(void)
 	XJ_SYNC();
 }
 
-/* where the part of the cache a flush takes begins */
-static inline uint16_t *xj_goes_from(void)
+/* the links into the VGA's memory undone (far: only those from PSRAM, whose
+ * blocks go) */
+static void xj_lent_unlink(bool far)
 {
-	return xj_keep_n > 1 ? xj_keep_free : xj_stubs_end;
+	unsigned n = 0;
+	for (unsigned i = 0; i < xj_nlentl; i++) {
+		const struct xj_undo u = xj_lentl[i];   /* (a place is in it once at most) */
+		if (far && !xj_isfar(u.at)) {
+			xj_lentl[n++] = u;
+			continue;
+		}
+		for (unsigned k = 0; k < u.n; k++)
+			u.at[k] = u.was[k];
+	}
+	xj_nlentl = n;
+	XJ_SYNC();
 }
 
+/* [from, to) is written over (xj_kill's exit at a block's start): what was
+ * there before must not come back */
+static void xj_undo_forget(const uint16_t *from, const uint16_t *to)
+{
+	for (unsigned i = 0; i < xj_nundo; i++)
+		if (xj_undo[i].at < to && from < xj_undo[i].at + xj_undo[i].n)
+			xj_undo[i].n = 0;
+	for (unsigned i = 0; i < xj_nlentl; i++)
+		if (xj_lentl[i].at < to && from < xj_lentl[i].at + xj_lentl[i].n)
+			xj_lentl[i].n = 0;
+}
+
+/* p is in the part of the cache a flush takes */
+static inline bool xj_goes(const uint16_t *p)
+{
+	return p >= (xj_keep_n > 1 ? xj_keep_free : xj_stubs_end) && p < xj_code + XJ_CODE_BYTES / 2;
+}
+
+static inline bool frk_fls(void);
 /* the exit whose data is at r (its branch aux halfwords before it) goes to
  * tgt from now on. Its branch is the BL just before r, or a B<cond>.W that
  * goes to that BL. */
@@ -65,12 +101,15 @@ static void XJ_FUNC(xj_link)(const uint16_t *r, unsigned aux, uint16_t *tgt)
 		n = 5;
 	} else if (aux != 2 && (d < -1000000 || d > 1000000))
 		site = bl;              /* (past a B<cond>.W's reach: it goes to the BL, that on) */
-	if (!ft && tgt >= xj_goes_from() && (fs || site < xj_goes_from())) {
-		if (!xj_undo || xj_nundo >= XJ_UNDO) {
+	/* (into PSRAM too, when what is there are copies that go: xj_fls.inc) */
+	const bool lent = xj_x1 && !ft && tgt >= xj_code + XJ_CODE_BYTES / 2 && !xj_goes(site) &&
+		(fs || site < xj_code + XJ_CODE_BYTES / 2);
+	if (lent || (!ft && xj_goes(tgt) && !xj_goes(site)) || (ft && !fs && frk_fls())) {
+		if (lent ? xj_nlentl >= XJ_LENTL : !xj_undo || xj_nundo >= XJ_UNDO) {
 			xj_stat_lfull++;
 			return;         /* (not linked: through the dispatcher every time) */
 		}
-		struct xj_undo *u = &xj_undo[xj_nundo++];
+		struct xj_undo *u = lent ? &xj_lentl[xj_nlentl++] : &xj_undo[xj_nundo++];
 		u->at = site;
 		u->n = n;
 		for (unsigned i = 0; i < n; i++)
@@ -94,6 +133,7 @@ static void XJ_FUNC(xj_link)(const uint16_t *r, unsigned aux, uint16_t *tgt)
 
 static uint16_t *xj_stub_at(unsigned id);
 #define XJ_LEAVE_ID 0u                  /* (xj_stub_at's xj_leave) */
+#define XJ_TRAPPED_ID 153u              /* (xj_trapped) */
 static inline uint16_t *xj_veneer(unsigned id)
 {
 	return (uint16_t *)(xj_far + 8 * id);
@@ -152,6 +192,7 @@ static bool xj_far_add(CPUI386 *cpu, unsigned k, uint32_t lin, uint32_t csbase, 
 	xj_hash[h] = (uint16_t)i;
 	xj_used = true;
 	xj_stat_far++;
+	xj_change++;
 	return true;
 }
 
@@ -161,6 +202,7 @@ static void xj_drop(void)
 	xj_keep_n = 0;
 	xj_far_n = 0;
 	xj_nundo = 0;
+	xj_lent_back();
 	if (xj_stubs_end)
 		xj_flush();
 }
@@ -207,6 +249,7 @@ static struct xj_blk *xj_far_test(CPUI386 *cpu, struct xj_blk *bk, uint32_t byte
 	xj_free = (uint16_t *)e;
 	xj_mfree -= bk->ninsn;
 	xj_stat_blocks++;
+	xj_change++;
 	return &xj_blks[XJ_BLKS + xj_far_n++];
 }
 #endif

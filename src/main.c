@@ -22,6 +22,7 @@
 #include "hardware/structs/psm.h"
 
 #include "frank/platform.h"
+#include "frank/flash.h"
 #include "frank/psram.h"
 #include "frank/storage.h"
 #include "frank/input.h"
@@ -558,6 +559,12 @@ static void poll_keyboard(void) {
 
 static void platform_poll(void *opaque) {
     (void)opaque;
+    /* (every 2 ms: a round of the USB host is flash code, and pc_step comes
+     * by every 4096 instructions: 3% of Heretic's time) */
+    static uint32_t last;
+    if (time_us_32() - last < 2000)
+        return;
+    last = time_us_32();
     poll_keyboard();
     // VGA update is handled by Core 1, don't call here to avoid contention
 }
@@ -859,17 +866,18 @@ static bool init_emulator(void) {
 #endif
 #if XJIT_ENABLE && EXEC1_OVERLAY
     /* (jit=4 with frk=KB: the .FRK sidecars' store under the block table, src/frk.h) */
-    const uint32_t frk_bytes = config_get_jit() == 4 ? ((uint32_t)config_get_frk() + 63u) / 64u * 65536u : 0;
+    const uint32_t frk_bytes = config_get_jit() == 4 ? ((uint32_t)config_get_frk() + 15u) / 16u * 16384u : 0;
     /* (without sidecars, the translated blocks' second-level store there: xj_l2.inc) */
     const uint32_t l2_bytes = config_get_jit() == 4 && !frk_bytes ? XJ_L2_RING + XJ_L2_TAB : 0;
-    const uint32_t xj_bytes = frk_bytes ? XJ_PSRAM_BYTES : XJ_PSRAM_SMALL;
+    const uint32_t xj_bytes = frk_bytes ? XJ_PSRAM_BYTES(XJ_FAR_FOR(frk_bytes)) : XJ_PSRAM_SMALL;
     if (config_get_jit() == 4)
         config.mem_size -= xj_bytes + frk_bytes + l2_bytes;
 #endif
     pc = pc_new(vga_redraw, platform_poll, NULL, NULL, &config);
 #if XJIT_ENABLE && EXEC1_OVERLAY
     if (config_get_jit() == 4)
-        xj_psram_init((uint8_t *)PSRAM_BASE_ADDR + (8u << 20) - FDOS_ARENA_BYTES - GFX_PSRAM_BYTES - xj_bytes, frk_bytes);
+        xj_psram_init((uint8_t *)PSRAM_BASE_ADDR + (8u << 20) - FDOS_ARENA_BYTES - GFX_PSRAM_BYTES - xj_bytes,
+                      XJ_FAR_FOR(frk_bytes));
     if (l2_bytes)
         xj_l2_init((uint8_t *)PSRAM_BASE_ADDR + (8u << 20) - FDOS_ARENA_BYTES - GFX_PSRAM_BYTES - xj_bytes - l2_bytes,
                    XJ_L2_RING, XJ_L2_TAB);
@@ -1062,6 +1070,16 @@ static void console_cmd(char *line) {
     else if (!strcmp(line, "frk")) {             /* jit=4: the program's .FRK sidecar */
         frk_print();
     }
+    else if (!strncmp(line, "frkflash ", 9)) {      /* a sidecar too big for the store: from the flash (0: what fits), from the next program */
+        extern bool frk_flash_on;
+        frk_flash_on = atoi(line + 9) != 0;
+        printf("frkflash %d\n", frk_flash_on);
+    }
+    else if (!strncmp(line, "frklend ", 8)) {       /* the VGA's unused SRAM for the pinned blocks (mode 13h), from the next program */
+        extern uint8_t frk_lend_on;
+        frk_lend_on = (uint8_t)atoi(line + 8);
+        printf("frklend %d\n", frk_lend_on);
+    }
     else if (sscanf(line, "frkfar %d", &(int){0}) == 1) {   /* the blocks not pinned run from PSRAM (0: no; N: after N runs), from the next program */
         extern bool frk_far_on;
         extern uint8_t frk_far_hot;
@@ -1106,6 +1124,10 @@ static void console_cmd(char *line) {
                (unsigned long)xj_stat_blocks, (unsigned long)xj_stat_flushes, (unsigned long)xj_stat_inval,
                (unsigned long)xj_stat_smc, (unsigned long)xj_stat_enter, (unsigned long)xj_stat_link,
                (unsigned long)xj_stat_ind, (unsigned long)xj_stat_interp, (unsigned long)xj_stat_slow);
+        extern uint32_t xj_stat_vol, xj_stat_volfull, xj_stat_trap, xj_stat_trapno, xj_stat_site, xj_stat_tret;
+        printf("patched: %lu fields (table full %lu), RETs %lu (%lu not), %lu done, %lu searches\n",
+               (unsigned long)xj_stat_vol, (unsigned long)xj_stat_volfull, (unsigned long)xj_stat_trap,
+               (unsigned long)xj_stat_trapno, (unsigned long)xj_stat_tret, (unsigned long)xj_stat_site);
         extern uint32_t xj_stat_l2put, xj_stat_l2get, xj_stat_l2old;
         extern bool xj_l2_on;
         printf("l2: %s, %lu blocks put, %lu taken, %lu changed since\n", xj_l2_on ? "on" : "off",
@@ -1338,7 +1360,63 @@ static bool __not_in_flash_func(timer_callback0)(repeating_timer_t *rt) {
 
 /* Core 1: the video (its line interrupt here), then the sound mixer's timer
  * and the OPL2 synth */
+#ifdef FLS_MPU
+#include "hardware/structs/mpu.h"
+#endif
+static volatile bool quiet_want, quiet_on;
+
+/* core 1 while core 0 writes the flash: here, in SRAM, with HDMI's line
+ * interrupt (DMA_IRQ_0) alone, whose code and data are in SRAM as well
+ * (video_out_sram_only). The mixer's timer waits */
+static void __no_inline_not_in_flash_func(core1_quiet)(void) {
+    const uint32_t irq = save_and_disable_interrupts();
+    const uint32_t e0 = nvic_hw->iser[0], e1 = nvic_hw->iser[1];
+    nvic_hw->icer[0] = e0 & ~(1u << DMA_IRQ_0);
+    nvic_hw->icer[1] = e1;
+    __dsb();
+    __isb();
+#ifdef FLS_MPU                          /* (a test: a read of the flash or the PSRAM faults) */
+    mpu_hw->rnr = 7;
+    mpu_hw->rbar = 0x20000000u | 1u << 1;
+    mpu_hw->rlar = 0xffffffe0u | 1u;    /* (the rest: open; no default map) */
+    mpu_hw->ctrl = 1u;
+    __dsb();
+    __isb();
+#endif
+    restore_interrupts(irq);
+    quiet_on = true;
+    while (quiet_want) tight_loop_contents();
+    const uint32_t irq2 = save_and_disable_interrupts();
+#ifdef FLS_MPU
+    mpu_hw->ctrl = 0;
+    __dsb();
+    __isb();
+#endif
+    nvic_hw->iser[0] = e0;
+    nvic_hw->iser[1] = e1;
+    quiet_on = false;
+    restore_interrupts(irq2);
+}
+
+/* (xj_fls.inc, core 0) true: core 1 waits in core1_quiet, the picture goes
+ * on; false: it can't, stop core 1 as a whole */
+bool frk_quiet(bool on);
+bool frk_quiet(bool on) {
+    if (!on) {
+        quiet_want = false;
+        while (quiet_on) tight_loop_contents();
+        return false;
+    }
+    if (!video_out_sram_only()) return false;
+    quiet_want = true;
+    const uint32_t t0 = time_us_32();
+    while (!quiet_on)
+        if (time_us_32() - t0 > 100000) return frk_quiet(false);
+    return true;
+}
+
 static void __not_in_flash_func(core1_entry)(void) {
+    frank_flash_core1_init();           /* (parked while core 0 writes the flash: xj_fls.inc) */
     video_out_init();
     video_out_start();
     vga_initialized = true;
@@ -1364,6 +1442,7 @@ static void __not_in_flash_func(core1_entry)(void) {
 #if ADLIB_CORE1
         adlib_core1_poll(pc->adlib);    /* between FIFO refills: 16 samples a call */
 #endif
+        if (quiet_want) core1_quiet();
         sleep_us(1);
     }
     __unreachable();
@@ -1514,6 +1593,20 @@ int main(void) {
             last_poll = time_us_32();
             poll_keyboard();
             console_poll();
+#if GFX_SPLIT
+            /* (mode 13h for 100 ms, not on its way to Mode X: the rest of
+             * the VGA's SRAM to the translator) */
+            static uint8_t free_for;
+            free_for = vga_high_free() ? free_for + (free_for < 20) : 0;
+            if (free_for == 20 && gfx_offer && !gfx_reclaim)
+                gfx_offer();
+            else if (gfx_reclaim) {
+                extern uint8_t frk_lend_on;
+                static uint8_t lent_for;
+                if (frk_lend_on == 2 && ++lent_for % 40 == 0)
+                    gfx_reclaim();      /* (~C frklend 2~: a test) */
+            }
+#endif
         }
 
         // Check for reset request

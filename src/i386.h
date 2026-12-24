@@ -164,7 +164,7 @@ struct CPUI386 {
 	uint32_t xj_pf;                          /* PF: the parity of its low byte */
 	uint32_t xj_af;                          /* AF: its bit 4 */
 	uint32_t xj_apsr;                        /* the APSR before a read-modify-write that reads CF */
-	uint8_t xj_wok[2048];                    /* a store to page n needs no look-up: RAM, no code in n - 1, n (real mode: the first 256, 255 for all past 1 MB; flat protected mode: 2047 for all past 8 MB, and its loads too) */
+	uint8_t xj_wok[2048];                    /* a store that starts in page n needs no look-up: RAM, no code in n, n + 1 (real mode: the first 256, 255 for all past 1 MB; flat protected mode: 2047 for all past 8 MB, and its loads too) */
 	uint32_t xj_tmp;                         /* a value across a memory stub (LES's segment) */
 	uint32_t xj_mem;                         /* phys_mem, for the constants read from the code (xj_vol) */
 };

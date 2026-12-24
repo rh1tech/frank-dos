@@ -286,7 +286,109 @@ static void gen_insn(void)
 		}
 	}
 #endif
+#ifdef FZ_SEG
+	if (fzmode == 1 && rn(6) == 0) {        /* (SHLD, SHRD by an immediate, the flags after it kept in a register) */
+		static const uint8_t rg[] = { 0, 1, 2, 3, 6, 7 };
+		const int r = rg[rn(6)];
+		if (rn(3) == 0) { b(0xb8 + r); d32(rnd() ^ rnd() << 16); }
+		b(0x0f); b(rn(2) ? 0xa4 : 0xac); b(0xc0 | rg[rn(6)] << 3 | r); b(rn(3) ? rn(32) : 1);
+		b(0x9c); b(0x58 + rg[rn(6)]);
+		return;
+	}
+	if (fzmode == 1 && rn(6) == 0) {        /* (64 by 32 bits, the quotient near its limits: either sign) */
+		const int r = "\1\3\6\7"[rn(4)], sh = rn(31);
+		const uint32_t v = (rnd() ^ rnd() << 16) >> sh | 1, hi = rnd() % (v / 2 + 1 + (rn(4) == 0));
+		const int neg = rn(4);
+		b(0xb8 + r); d32(neg & 1 ? -v : v);
+		b(0xba); d32(neg & 2 ? ~hi : hi);
+		b(0xb8); d32(rnd() ^ rnd() << 16);
+		if (rn(3) == 0) { b(0x89); b(0x45 | r << 3); b(0xf8); b(0xf7); b(0x75 | rn(2) << 3); b(0xf8); }
+		else { b(0xf7); b(0xf0 | rn(2) << 3 | r); }
+		return;
+	}
+	if (fzmode == 1 && rn(5) == 0) {        /* (segment loads from a small GDT: flat, with a base, absent, not a data segment, past its end) */
+		const int k = rn(10), sel = (k < 6 ? 8 : 8 * rn(8)) | rn(4), sr = "\0\3\3\4\5\0\3\0"[rn(8)];
+		if (rn(2)) {
+			b(0xb8); d32(rnd() << 16 | sel);
+			b(0x8e); b(0xc0 | sr << 3);
+		} else {
+			if (rn(6) == 0) { b(0x66); b(0x68); d16(sel); b(0x66); }
+			else { b(0x68); d32(sel); }
+			b(sr == 3 ? 0x1f : 0x07);
+		}
+		if (rn(2)) { b(0x26); b(0x8b); b(0x05); d32(0x00500000 + 4 * rn(64)); }
+		return;
+	}
+#endif
 #ifdef FZ_VOL
+	if (fzmode == 1 && rn(8) == 0) {
+		/* the same for Duke Nukem 3D's: a 32-bit displacement, a shift's
+		 * count, an 8-bit constant (32-bit code) */
+		static const uint8_t rg[] = { 0, 2, 3, 5, 6, 7 };
+		const int form = rn(8), r = rn(4), k = rg[rn(6)];       /* r: AL..BL, EAX..EBX */
+		b(0xb9); d32(2 + rn(6));
+		uint8_t *top = cp, *at;
+		const bool byte = form < 4;
+		if (!byte) { b(0xb8 + (r == 1 ? 0 : r)); d32(0x00500000 + rn(4096)); }
+		if (byte) { b(0x88); b(5 | (r == 1 ? 0 : r) << 3); } else { b(0x89); b(5 | (r == 1 ? 0 : r) << 3); }
+		at = cp; d32(0);
+		if (rn(3)) { b(0xeb); b(0); }
+		int off = 0;    /* the field, back from the instruction's end */
+		switch (form) {
+		case 0: if (rn(3) == 0) b(0x66); b(0xc1); b(0xc0 | "\x00\x01\x04\x05\x06\x07"[rn(6)] << 3 | k); b(rnd()); off = 1; break;
+		case 1: b(0x0f); b(rn(2) ? 0xa4 : 0xac); b(0xc0 | rn(8) << 3 | k); b(rnd()); off = 1; break;
+		case 2: b(rn(2) ? 0x80 : 0x83); b(0xc0 | rn(8) << 3 | (cp[-1] == 0x80 ? "\0\2\3\4\6\7"[rn(6)] : k)); b(rnd()); off = 1; break;
+		case 3: if (rn(2)) b(0xb0 + "\0\2\3\4\6\7"[rn(6)]); else { b(0xc0); b(0xc0 | "\x04\x05\x07"[rn(3)] << 3 | "\0\2\3\4\6\7"[rn(6)]); } b(rnd()); off = 1; break;
+		case 4: b(0x31); b(0xc0 | k << 3 | k); b("\x8a\x8b\x88\x89\x8d\x03\x39"[rn(7)]); b(0x80 | rg[rn(6)] << 3 | k); d32(rval()); off = 4; break;
+		case 5: b(0x31); b(0xc0 | k << 3 | k); b("\x8a\x8b\x89\x8d"[rn(4)]); b(0x04 | rg[rn(6)] << 3); b(rn(4) << 6 | k << 3 | 5); d32(rval()); off = 4; break;
+		case 6: b(0xa0 + rn(4)); d32(rval()); off = 4; break;
+		default: b(rn(2) ? 0x83 : 0x81); b(rn(8) << 3 | 5); d32(rval()); off = 5; if (cp[-6] == 0x81) { d32(rval()); off = 8; } else b(rnd()); break;
+		}
+		uint32_t fld = CODE_LIN + (uint32_t)(cp - off - (mem + CODE_LIN)) + (rn(12) ? 0 : 1);
+		memcpy(at, &fld, 4);
+		b(0x40 + (r == 1 ? 0 : r));
+		b(0x49); b(0x75); b((uint8_t)(top - (cp + 1)));         /* DEC ECX, JNZ */
+		return;
+	}
+	if ((fzmode == 1 || fzmode == 3) && rn(8) == 0) {
+		/* an unrolled loop cut short by a RET (RETF) over one of its
+		 * steps, the byte written back after it (xjit's xj_trap) */
+		const uint32_t cs0 = fzmode == 1 ? CODE_LIN : 0;
+		uint8_t *const page = mem + (fzmode == 1 ? CODE_LIN : RM_CODE);
+		const int steps = 3 + rn(10), form = rn(4);
+		b(0xb9); if (rm16) d16(2 + rn(12)); else d32(2 + rn(12));
+		uint8_t *top = cp, *p1, *p2, *call, *skip, *at[16];
+		if (rm16) b(0x2e);
+		b(0xc6); b(rm16 ? 6 : 5); p1 = cp; if (rm16) d16(0); else d32(0); b(0xc3);
+		b(0xe8); call = cp; if (rm16) d16(0); else d32(0);
+		if (rm16) b(0x2e);
+		b(0xc6); b(rm16 ? 6 : 5); p2 = cp; if (rm16) d16(0); else d32(0); uint8_t *old = cp; b(0);
+		b(0x83); b(0xc3); b(1);                         /* (the flags: written before they're read) */
+		b(0xe2); b((uint8_t)(top - (cp + 1)));
+		b(0xeb); skip = cp; b(0);
+		uint8_t *body = cp;
+		for (int i = 0; i < steps; i++) {
+			at[i] = cp;
+			if (form == 0) { b(0x88); b(0xc2); }                            /* MOV DL, AL */
+			else if (form == 1) { b(0x8a); if (rm16) { b(0x06); d16(rn(4096)); } else { b(0x05); d32(0x00500000 + rn(4096)); } }
+			else if (form == 2) { b(0xb0 + i % 4); b(rnd()); if (i % 4 == 1) { cp[-2] = 0xb0; } }
+			else { b(0x89); b(0xd0); }                                      /* MOV EAX, EDX */
+			b(0x00); b(0xd0 | rn(2));                                       /* ADD AL/CL... */
+			if (cp[-1] & 1) { cp[-1] = 0xd6; }                              /* (not CL) */
+			b(0x42);
+			if (rn(2)) { b(0x01); b(0xc7); }
+		}
+		b(0xc3);
+		*skip = (uint8_t)(cp - (skip + 1));
+		const int s = rn(steps);
+		uint32_t a = cs0 + (uint32_t)(at[s] - page);
+		memcpy(p1, &a, rm16 ? 2 : 4);
+		memcpy(p2, &a, rm16 ? 2 : 4);
+		*old = *at[s];
+		uint32_t rel = (uint32_t)((rn(3) ? body : at[rn(s + 1)]) - (call + (rm16 ? 2 : 4)));
+		memcpy(call, &rel, rm16 ? 2 : 4);
+		return;
+	}
 	if ((fzmode == 1 || fzmode == 3) && rn(8) == 0) {
 		/* a loop that writes an immediate of its own each time round, now
 		 * and then not quite all of it, or a byte more (xjit's xj_vol) */
@@ -510,6 +612,13 @@ static int fuzz(uint64_t seed, unsigned start, unsigned count, int verbose)
 	CPUI386 *cpu = new_cpu(CODE_LIN);
 	if (fzmode == 1) {
 		cpu->cr0 &= ~(1u << 31);
+#ifdef FZ_SEG
+		static const uint32_t gdt[] = { 0, 0, 0xffff, 0xcf9300, 0xffff, 0x4f9301, 0xffff, 0xcf1300, 0xffff, 0xcf8200, 0x8000ffff, 0xcf9300 };
+		for (unsigned i = 0; i < 12; i++)
+			w32(CODE_LIN - 0x1000 + 4 * i, gdt[i]);
+		cpu->gdt.base = CODE_LIN - 0x1000;
+		cpu->gdt.limit = 47;
+#endif
 		cpui386_flush_tlb(cpu);
 	}
 	rm16 = fzmode == 3 || fzmode == 4;
@@ -681,6 +790,9 @@ static int fuzz(uint64_t seed, unsigned start, unsigned count, int verbose)
 			if (verbose > 1)        /* (the segment registers: not in the hash) */
 				printf(" es=%04x cs=%04x ss=%04x ds=%04x", (unsigned)cpu->seg[0].sel, (unsigned)cpu->seg[1].sel,
 				       (unsigned)cpu->seg[2].sel, (unsigned)cpu->seg[3].sel);
+			if (verbose > 1 && fzmode == 1)
+				for (int i = 0; i < 6; i++)
+					printf(" s%d=%x,%x,%x", i, (unsigned)cpu->seg[i].base, (unsigned)cpu->seg[i].limit, (unsigned)cpu->seg[i].flags);
 			if (fzmode == 1)
 				printf(" m50=%08x m12f=%08x m51=%08x", fnv(2166136261u, mem + 0x500000, 0x6000),
 				       fnv(2166136261u, mem + 0x12f000, 0x2000), fnv(2166136261u, mem + 0x510000, 0x6000));
@@ -708,6 +820,14 @@ static int fuzz(uint64_t seed, unsigned start, unsigned count, int verbose)
 		} else
 			printf("%u %08x\n", c, (unsigned)h);
 	}
+#if defined(FZ_VOL) && XJIT_ENABLE
+	{       /* (that the cases did reach xjit's patched fields and RETs) */
+		extern uint32_t xj_stat_vol, xj_stat_volfull, xj_stat_trap, xj_stat_trapno, xj_stat_nosmc;
+		printf("# patched fields %lu (full %lu), RET traps %lu (refused %lu), given up %lu\n",
+		       (unsigned long)xj_stat_vol, (unsigned long)xj_stat_volfull, (unsigned long)xj_stat_trap,
+		       (unsigned long)xj_stat_trapno, (unsigned long)xj_stat_nosmc);
+	}
+#endif
 	free(ctx0);
 	cpui386_delete(cpu);
 	return 0;

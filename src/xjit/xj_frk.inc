@@ -23,9 +23,10 @@
  *                                 FX_MOVW: a MOVW of the relocated word at
  *                                 byte arg of the block's x86 bytes
  *                                 FX_VOL: no change to the code; the
- *                                 constant at byte arg & 7ff (2 bytes, 4
- *                                 with 800) is one the program patches,
- *                                 read each time (xjit.inc's xj_vol)
+ *                                 constant or disp at byte arg & 3ff (1
+ *                                 byte, 2 with 400, 4 with 800) is one the
+ *                                 program patches, read each time
+ *                                 (xjit.inc's xj_vol)
  *     rel[nrel]                 bytes of the x86 bytes that start a word
  *                               the DOS loader relocated
  *     bytes[x86_len]            the x86 bytes, as loaded at base_seg
@@ -45,7 +46,7 @@
 #define FRK_MAGIC 0x314b5246u           /* "FRK1" */
 /* (bump with any change to what translated code expects of the runtime:
  * the stubs' order or shape, xj_exit, xj_idata, xj_meta) */
-#define FRK_ABI 3
+#define FRK_ABI 5
 #ifndef XJ_SRC_HASH
 #define XJ_SRC_HASH 0u                  /* (the build's hash of src/xjit: CMake's) */
 #endif
@@ -69,15 +70,18 @@ struct frk_blk {
 };
 _Static_assert(sizeof(struct frk_hdr) == 40 && sizeof(struct frk_blk) == 24, "xj_frk: the file's layout");
 enum { FX_BL = 1, FX_BW, FX_MOVW, FX_VOL };
+#define FXV_AT(arg) ((arg) & 0x3ffu)
+#define FXV_N(arg)  ((arg) & 0x800 ? 4u : (arg) & 0x400 ? 2u : 1u)
+#define FXV(at, n)  ((at) | ((n) == 4 ? 0x800 : (n) == 2 ? 0x400 : 0))
 #define FB_FIXED 0x01                   /* (only at base_seg) */
-#define FB_PIN   0x02                   /* (the store: back in the cache after every flush, frk_prefill) */
 #define FB_FAR   0x04                   /* (the store: it runs from there, xj_far.inc; once: a write that kills it spoils it) */
 #define FB_CSH   4                      /* (bits 4..6: a protected-mode CS base's bits 20..22) */
 #define FB_DEAD  0x80                   /* (the store: its bytes weren't found, or it's malformed) */
 
 /* the stubs a block branches to, by number: xj_init's */
-#define XJ_NSTUBS (3 + 36 + 36 + 18 + 18 + 8 + 8 + 6 + 16 + 4)
+#define XJ_NSTUBS (3 + 36 + 36 + 18 + 18 + 8 + 8 + 6 + 16 + 4 + 1)
 #if !XJ_AOT
+_Static_assert(XJ_TRAPPED_ID == XJ_NSTUBS - 1, "xj_far: xj_trapped's number");
 _Static_assert(8 * XJ_NSTUBS <= XJ_FAR_VENEERS, "xj_far: its stubs' veneers");
 #endif
 static uint16_t *xj_stub_at(unsigned id)
@@ -111,7 +115,7 @@ static uint16_t *xj_stub_at(unsigned id)
 	id -= 16;
 	if (id < 4)
 		return id < 2 ? xj_fst[id] : id == 2 ? xj_fpush : xj_fpop;
-	return NULL;
+	return id == 4 ? xj_trapped : NULL;
 }
 
 static inline uint32_t frk_dsize(const struct frk_blk *r)
@@ -145,11 +149,63 @@ static unsigned frk_npin;               /* (records [0, frk_npin) are pinned; se
 static bool frk_pins_known;
 static bool frk_gave_up;                /* (the pins, frk_thrash) */
 static uint32_t frk_thr_n;
+static uint8_t frk_pin_now;             /* (frk_pin_pct, or less after a frk_thrash) */
+static bool frk_xwant;                  /* (the VGA's unused SRAM is there for more pins: frk_pin_vga) */
 static bool frk_pm_on, frk_early;       /* (its 32-bit code runs; a prefill: the code may not be there yet) */
 /* real mode: pinned blocks weren't there at the prefill (a packed program
  * unpacks itself first); how many were asked for since */
 static bool frk_late;
 static uint32_t frk_nlate;
+#if !XJ_AOT && EXEC1_OVERLAY
+#define FRK_FLASH 1                     /* (xj_fls.inc) */
+#else
+#define FRK_FLASH 0
+#endif
+/* the sidecar is in the flash: its records aren't written, the blocks not
+ * to be used are fls_dead's, and the store has copies up to fls_free */
+#if FRK_FLASH
+static uint8_t *fls_dead, *fls_free, *fls_first;        /* (fls_dead NULL: it's in the store) */
+#endif
+static inline bool frk_fls(void)
+{
+#if FRK_FLASH
+	return fls_dead;
+#else
+	return false;
+#endif
+}
+static inline bool frk_isoff(const struct frk_blk *r)
+{
+#if FRK_FLASH
+	if (fls_dead)
+		return fls_dead[(r - frk_blk) >> 3] >> ((r - frk_blk) & 7) & 1;
+#endif
+	return r->flags & FB_DEAD;
+}
+static inline void frk_off(struct frk_blk *r)
+{
+#if FRK_FLASH
+	if (fls_dead) {
+		fls_dead[(r - frk_blk) >> 3] |= (uint8_t)(1u << ((r - frk_blk) & 7));
+		return;
+	}
+#endif
+	r->flags |= FB_DEAD;
+}
+static inline bool frk_ispin(const struct frk_blk *r)
+{
+	return (unsigned)(r - frk_blk) < frk_npin;
+}
+static inline bool frk_isfar(const struct frk_blk *r)
+{
+	return !frk_fls() && (r->flags & FB_FAR);
+}
+#if FRK_FLASH
+static const uint8_t *fls_tags;
+static const uint16_t *fls_idx;
+static inline uint8_t fls_tagof(uint32_t lin);
+static unsigned fls_copy(const struct frk_blk *r);
+#endif
 #if FCORE_ENABLE && !XJ_AOT
 static uint8_t frk_saved_hot;
 #endif
@@ -175,6 +231,20 @@ static struct frk_blk *frk_find(uint32_t lin, uint32_t csbase, uint16_t mode)
 {
 	if (!frk_n || (csbase & 15) || (!(mode & 4) && (csbase >> 4) < frk_psp))
 		return NULL;
+#if FRK_FLASH
+	if (fls_dead) {
+		const uint8_t tag = fls_tagof(lin);
+		for (unsigned h = frk_hashof(lin); fls_tags[h]; h = (h + 1) & (frk_hsize - 1)) {
+			if (fls_tags[h] != tag)
+				continue;
+			struct frk_blk *r = &frk_blk[fls_idx[h]];
+			const uint32_t cb = frk_csbase(r);
+			if (cb == csbase && cb + r->eip == lin && r->mode == mode)
+				return frk_isoff(r) ? NULL : r;
+		}
+		return NULL;
+	}
+#endif
 	for (unsigned h = frk_hashof(lin);; h = (h + 1) & (frk_hsize - 1)) {
 		uint32_t e = frk_hash[h];
 		if (!e)
@@ -182,7 +252,7 @@ static struct frk_blk *frk_find(uint32_t lin, uint32_t csbase, uint16_t mode)
 		struct frk_blk *r = &frk_blk[e - 1];
 		uint32_t cb = frk_csbase(r);
 		if (cb == csbase && cb + r->eip == lin && r->mode == mode)
-			return r->flags & FB_DEAD ? NULL : r;
+			return frk_isoff(r) ? NULL : r;
 	}
 }
 
@@ -200,36 +270,36 @@ static bool frk_verify(CPUI386 *cpu, struct frk_blk *r, uint32_t lin)
 	unsigned from = 0, nvol = 0;    /* (the patched constants, in order, aren't compared) */
 	for (unsigned k = 0; same && k < r->nfix; k++)
 		if (fx[2 * k + 1] >> 12 == FX_VOL) {
-			const unsigned b = fx[2 * k + 1] & 0x7ff;
+			const unsigned b = FXV_AT(fx[2 * k + 1]);
 			same = b >= from && !memcmp(cpu->phys_mem + lin + from, x + from, b - from);
-			from = b + (fx[2 * k + 1] & 0x800 ? 4 : 2);
+			from = b + FXV_N(fx[2 * k + 1]);
 			nvol++;
 		}
 	if (!same || memcmp(cpu->phys_mem + lin + from, x + from, r->x86_len - from)) {
 		if (frk_early)
 			return false;
-		r->flags |= FB_DEAD;    /* (rewritten: the translator's from now on) */
+		frk_off(r);             /* (rewritten: the translator's from now on) */
 		frk_stat_vfail++;
 		return false;
 	}
 	/* a constant found patched here and not on the host: the translator's */
-	for (unsigned i = 0; i < xj_nvol; i++) {
-		if (xj_vol[i].lin >= lin + r->x86_len || lin >= xj_vol[i].lin + xj_vol[i].n)
-			continue;
+	for (int i = -1; (i = xj_vol_over(lin, r->x86_len, i + 1)) >= 0;) {
 		bool has = false;
 		for (unsigned k = 0; k < r->nfix; k++)
-			has |= fx[2 * k + 1] >> 12 == FX_VOL && lin + (fx[2 * k + 1] & 0x7ff) == xj_vol[i].lin &&
-				(fx[2 * k + 1] & 0x800 ? 4u : 2u) == xj_vol[i].n;
+			has |= fx[2 * k + 1] >> 12 == FX_VOL && lin + FXV_AT(fx[2 * k + 1]) == XV_LIN(xj_vol[i]) &&
+				FXV_N(fx[2 * k + 1]) == XV_N(xj_vol[i]);
 		if (!has)
 			return false;
 	}
 	for (unsigned k = 0; nvol && k < r->nfix; k++)
-		if (fx[2 * k + 1] >> 12 == FX_VOL)
-			xj_vol_add(lin + (fx[2 * k + 1] & 0x7ff), fx[2 * k + 1] & 0x800 ? 4 : 2);
+		if (fx[2 * k + 1] >> 12 == FX_VOL &&
+		    !xj_vol_add(lin + FXV_AT(fx[2 * k + 1]), FXV_N(fx[2 * k + 1])))
+			return false;
 	return true;
 }
 
 /* the block's code at `at`, its branches aimed at the stubs from there */
+static uint16_t *frk_top = xj_code + XJ_CODE_BYTES / 2; /* (the end of where they go: frk_pin_vga) */
 static void frk_place(uint16_t *at, const struct frk_blk *r)
 {
 	const uint8_t *d = frk_data + r->data;
@@ -252,7 +322,7 @@ static int frk_pull(CPUI386 *cpu, struct xj_blk *bk, uint32_t lin, uint32_t csba
 	struct frk_blk *r = frk_find(lin, csbase, mode);
 	if (!r || !frk_verify(cpu, r, lin))
 		return 0;
-	if (xj_free + r->code_hw + 8 > xj_code + XJ_CODE_BYTES / 2 || xj_mfree + r->ninsn > XJ_MPOOL) {
+	if (xj_free + r->code_hw + 8 > frk_top || xj_mfree + r->ninsn > XJ_MPOOL) {
 		xj_flush();
 		return -1;
 	}
@@ -276,7 +346,7 @@ static int frk_pull(CPUI386 *cpu, struct xj_blk *bk, uint32_t lin, uint32_t csba
 static bool frk_pinned(CPUI386 *cpu, uint32_t lin, uint32_t csbase, uint16_t mode)
 {
 	struct frk_blk *r = frk_find(lin, csbase, mode);
-	return r && (r->flags & FB_PIN) && frk_verify(cpu, r, lin);
+	return r && frk_ispin(r) && frk_verify(cpu, r, lin);
 }
 
 /* the block asked for is a pinned one that wasn't there at the prefill:
@@ -291,23 +361,32 @@ static bool frk_late_due(CPUI386 *cpu, uint32_t lin, uint32_t csbase, uint16_t m
 
 /* the block at lin where it lies in the store (NULL: not there, changed,
  * or it is a pinned one: SRAM's) */
+bool frk_flash_on = true;               /* (~C frkflash 0~: at the next program) */
 bool frk_far_on = true;                 /* (~C frkfar 0~: copied into the cache, as before) */
 uint8_t frk_far_hot = 4;                /* (runs before a block is run from there: cold code is fcore's) */
 static struct xj_blk *__attribute__((noinline)) frk_far(CPUI386 *cpu, uint32_t lin, uint32_t csbase, uint16_t mode)
 {
 	struct frk_blk *r = frk_far_on ? frk_find(lin, csbase, mode) : NULL;
-	if (!r || (r->flags & (FB_PIN | FB_FAR)) || (unsigned)(r - frk_blk) >= xj_far_n || !frk_verify(cpu, r, lin))
+	if (!r || frk_ispin(r) || frk_isfar(r) || (!frk_fls() && (unsigned)(r - frk_blk) >= xj_far_n) ||
+	    !frk_verify(cpu, r, lin))
 		return NULL;
-	const unsigned k = r - frk_blk;
+	unsigned k = r - frk_blk;
 	uint16_t *at = (uint16_t *)(frk_data + r->data);
 	const uint16_t *fx = at + r->code_hw + r->ninsn;
+#if FRK_FLASH
+	if (fls_dead) {
+		k = fls_copy(r);        /* (xj_translate_blk made room) */
+		at = xj_entry(&xj_blks[XJ_BLKS + k]);
+	}
+#endif
 	for (unsigned i = 0; i < r->nfix; i++) {
 		unsigned kind = fx[2 * i + 1] >> 12, arg = fx[2 * i + 1] & 0xfff;
 		if (kind == FX_BL || kind == FX_BW)
 			xe_bw_at(at + fx[2 * i], xj_veneer(arg), kind == FX_BL);
 	}
 	XJ_SYNC();
-	r->flags |= FB_FAR;
+	if (!frk_fls())
+		r->flags |= FB_FAR;
 	return xj_far_add(cpu, k, lin, csbase, mode, r->ninsn, r->ehw, r->x86_len) ? &xj_blks[XJ_BLKS + k] : NULL;
 }
 
@@ -315,7 +394,7 @@ static struct xj_blk *__attribute__((noinline)) frk_far(CPUI386 *cpu, uint32_t l
  * (false: it can't be, or the cache went) */
 static bool __attribute__((noinline)) frk_place_blk(CPUI386 *cpu, struct frk_blk *r, uint32_t lin, uint32_t cb)
 {
-	if (xj_nblks >= XJ_BLKS || xj_free + 2048 > xj_code + XJ_CODE_BYTES / 2)
+	if (xj_nblks >= XJ_BLKS || xj_free + 2048 > frk_top)
 		return false;
 	struct xj_blk *bk = &xj_blks[xj_nblks];
 	*bk = (struct xj_blk){ lin, cb, (uint16_t)(xj_free - xj_code), 0, r->mode, 0, 0,
@@ -339,6 +418,7 @@ static bool __attribute__((noinline)) frk_place_blk(CPUI386 *cpu, struct frk_blk
 	xj_hash[xj_hashof(lin)] = xj_nblks;
 	xj_nblks++;
 	xj_stat_blocks++;
+	xj_change++;
 	return true;
 }
 
@@ -346,7 +426,9 @@ static bool __attribute__((noinline)) frk_place_blk(CPUI386 *cpu, struct frk_blk
  * row: what this program runs isn't what is pinned (Wolf3D draws with code
  * it makes), and the pins only make the cache small. They go, with the
  * blocks run from the store (true: a plain flush then); the sidecar's
- * blocks are copied in when they are hot, as translated ones are. */
+ * blocks are copied in when they are hot, as translated ones are. With
+ * the sidecar in flash all but the pins' share stays as it is: half of it
+ * goes, and again. */
 #define FRK_THRASH 12u
 #define FRK_THRASH_CYC 6000000u         /* (guest instructions: about a third of a second) */
 static uint32_t frk_thr_at;
@@ -355,16 +437,38 @@ static bool __attribute__((noinline)) frk_thrash(void)
 	const uint32_t now = (uint32_t)xj_cpu->cycle;
 	frk_thr_n = now - frk_thr_at < FRK_THRASH_CYC ? frk_thr_n + 1 : 0;
 	frk_thr_at = now;
-	if (!frk_n || !frk_npin || frk_pm_on || frk_thr_n < FRK_THRASH)
+	if (!frk_n || !frk_npin || frk_thr_n < FRK_THRASH)
 		return false;
-	for (unsigned k = 0; k < frk_n; k++) {
+#if FRK_FLASH
+	if (frk_fls()) {
+		if (frk_pin_now < 20)
+			return false;
+		frk_thr_n = 0;
+		frk_pin_now /= 2;
+		frk_pins_known = false;
+		frk_npin = 0;
+#if FRK_LEND
+		frk_xwant = xj_x1 != 0;
+#endif
+		xj_far_n = 0;
+		fls_free = fls_first;
+		xj_nundo = 0;
+		return true;
+	}
+#endif
+	if (frk_pm_on)
+		return false;
+	for (unsigned k = 0; k < frk_n && !frk_fls(); k++) {
 		struct frk_blk *r = &frk_blk[k];
 		if (r->flags & FB_FAR)
 			r->flags |= FB_DEAD;    /* (linked in place) */
-		r->flags &= ~(FB_PIN | FB_FAR);
+		r->flags &= ~FB_FAR;
 	}
 	frk_npin = 0;
 	xj_far_n = 0;
+#if FRK_FLASH
+	fls_free = fls_first;
+#endif
 	xj_nundo = 0;
 	frk_gave_up = true;
 #if FCORE_ENABLE
@@ -374,27 +478,133 @@ static bool __attribute__((noinline)) frk_thrash(void)
 	return true;
 }
 
+#if FRK_LEND
+/* More pinned blocks, the next hottest, in the VGA's SRAM past 64 KB while
+ * the program is in mode 13h (gfx_mem.h): 129 KB, more than the cache has
+ * for them. When the VGA takes it back only they go, with what a flush
+ * takes: the links into them are noted (xj_lentl). */
+uint8_t frk_lend_on = 1;                /* (~C frklend 0~: from the next program; 2: a test, taken back all the time) */
+#define FRK_LENDS 8                     /* (times a program: one that flips modes keeps losing them) */
+static uint8_t frk_nlend;
+static unsigned frk_npin0, frk_mfree0;  /* (the pins, and their instructions' halfwords, before these) */
+uint32_t frk_stat_unlent, frk_stat_lent, frk_stat_lentb; /* (blocks and bytes there) */
+
+static void frk_offer(void)
+{
+	gfx_offer = NULL;
+	if (frk_n && frk_npin && frk_npin < frk_n) {
+		frk_xwant = true;
+		frk_refill = true;
+	}
+}
+
+static void frk_lent_none(void)
+{
+	xj_x0 = xj_x1 = 0;
+	xj_nlentl = 0;
+	if (frk_npin > frk_npin0)
+		frk_npin = frk_npin0;
+	gfx_reclaim = NULL;
+}
+
+/* the blocks there go with a flush of everything: the memory back */
+static void xj_lent_back(void)
+{
+	if (!xj_x1)
+		return;
+	frk_lent_none();
+	memset(gfx_buffer + GFX_LEND_FROM, 0, GFX_LO_BYTES - GFX_LEND_FROM);
+	XJ_SYNC();
+}
+
+/* the VGA wants it: the other pinned blocks and those in PSRAM stay */
+static void __attribute__((noinline)) frk_reclaim(void)
+{
+	xj_link_undo();
+	xj_lent_unlink(false);
+	xj_keep_n = xj_x0;
+	xj_keep_mfree = frk_mfree0;
+	frk_lent_none();
+	xj_flush();
+	memset(gfx_buffer + GFX_LEND_FROM, 0, GFX_LO_BYTES - GFX_LEND_FROM);
+	XJ_SYNC();
+	frk_stat_unlent++;
+	if (frk_nlend < FRK_LENDS || frk_lend_on == 2)
+		gfx_offer = frk_offer;
+}
+
+/* frk_prefill's, the pins just put in */
+static void frk_pin_vga(CPUI386 *cpu)
+{
+	frk_xwant = false;
+	if (!vga_high_free())
+		return;
+	uint16_t *was = xj_free, *from = (uint16_t *)(gfx_buffer + GFX_LEND_FROM);
+	const unsigned n0 = xj_nblks, m0 = xj_mfree;
+	const uint32_t gen = xj_gen, room = (GFX_LO_BYTES - GFX_LEND_FROM) / 2 - 2048;
+	uint32_t hw = 0;
+	unsigned k = frk_npin0 = frk_npin;
+	xj_free = from;
+	frk_top = from + (GFX_LO_BYTES - GFX_LEND_FROM) / 2;
+	for (; k < frk_n; k++) {
+		struct frk_blk *r = &frk_blk[k];
+		if (frk_isoff(r) || frk_isfar(r))
+			continue;
+		if (hw + r->code_hw > room || xj_nblks >= XJ_BLKS * 3 / 4 || xj_mfree + r->ninsn > XJ_MPOOL * 3 / 4)
+			break;
+		const uint32_t cb = frk_csbase(r), lin = cb + r->eip;
+		if (xj_find(lin, cb, r->mode))
+			continue;
+		if (!frk_place_blk(cpu, r, lin, cb))
+			break;
+		hw = xj_free - from;
+	}
+	frk_top = xj_code + XJ_CODE_BYTES / 2;
+	if (gen != xj_gen)
+		return;                 /* (the code pages' table was full: the pins are as they were) */
+	xj_free = was;
+	if (xj_nblks == n0) {
+		xj_mfree = m0;
+		return;
+	}
+	frk_npin = k;
+	xj_x0 = n0;
+	xj_nlentl = 0;
+	frk_mfree0 = m0;
+	frk_nlend += frk_nlend < 255;
+	xj_x1 = xj_keep_n = xj_nblks;
+	xj_keep_mfree = xj_mfree;
+	frk_stat_lent = xj_x1 - xj_x0;
+	frk_stat_lentb = 2 * hw;
+	gfx_reclaim = frk_reclaim;
+}
+#endif
+
 /* after a flush (and a load): the pinned blocks into the cache, hottest
  * first, before anything else */
 static void frk_prefill(CPUI386 *cpu)
 {
 	frk_refill = false;
-	if (!frk_n || !frk_pin_pct || !xj_stubs_end)
+	if (!frk_n || !frk_pin_now || !xj_stubs_end)
 		return;
+#if FRK_LEND
+	if (frk_xwant && xj_keep_n > 1)
+		xj_flush();             /* (the pins stay, the rest goes: theirs come next) */
+	frk_refill = false;
+#endif
 	if (!frk_pins_known) {
 		/* (the share of the cache, and of the block table and the
 		 * per-instruction pool: half of each at most) */
-		uint32_t room = (uint32_t)(xj_code + XJ_CODE_BYTES / 2 - xj_stubs_end) * frk_pin_pct / 100, hw = 0, ni = 0;
+		uint32_t room = (uint32_t)(xj_code + XJ_CODE_BYTES / 2 - xj_stubs_end) * frk_pin_now / 100, hw = 0, ni = 0;
 		unsigned k = 0;
 		for (; k < frk_n && k < XJ_BLKS / 2; k++) {
 			struct frk_blk *r = &frk_blk[k];
-			if (r->flags & FB_DEAD)
+			if (frk_isoff(r))
 				continue;
 			if (hw + r->code_hw > room || ni + r->ninsn > XJ_MPOOL / 2)
 				break;
 			hw += r->code_hw;
 			ni += r->ninsn;
-			r->flags |= FB_PIN;
 		}
 		frk_npin = k;
 		frk_stat_pinhw = hw;
@@ -405,7 +615,7 @@ static void frk_prefill(CPUI386 *cpu)
 	frk_late = false;
 	for (unsigned k = 0; k < frk_npin; k++) {
 		struct frk_blk *r = &frk_blk[k];
-		if ((r->flags & (FB_DEAD | FB_PIN)) != FB_PIN)
+		if (frk_isoff(r))
 			continue;
 		uint32_t cb = frk_csbase(r), lin = cb + r->eip;
 		if (xj_find(lin, cb, r->mode))
@@ -415,7 +625,7 @@ static void frk_prefill(CPUI386 *cpu)
 			break;
 		if (xj_nblks != had)
 			frk_stat_prefill++;
-		else if (!(r->mode & 4) && !(r->flags & FB_DEAD))
+		else if (!(r->mode & 4) && !frk_isoff(r))
 			frk_late = true;
 	}
 	if (gen != xj_gen) {
@@ -428,6 +638,10 @@ static void frk_prefill(CPUI386 *cpu)
 		xj_keep_free = xj_free;
 		xj_keep_mfree = xj_mfree;
 		xj_nundo = 0;
+#if FRK_LEND
+		if (frk_xwant)
+			frk_pin_vga(cpu);
+#endif
 	}
 }
 #endif
@@ -454,7 +668,7 @@ static bool frk_hot_enough(uint32_t lin, uint32_t csbase, uint16_t mode)
 	unsigned need = XJ_HOT;
 	if (frk_n && frk_far_on) {
 		const struct frk_blk *r = frk_find(lin, csbase, mode);
-		if (r && !(r->flags & (FB_PIN | FB_FAR)))
+		if (r && !frk_ispin(r) && !frk_isfar(r))
 			need = frk_far_hot;
 	}
 	if ((unsigned)++h->runs * fc_hot_runs < need)
@@ -473,6 +687,66 @@ static unsigned frk_hsize_for(unsigned n)
 	while (s < 2 * n)
 		s *= 2;
 	return s;
+}
+
+/* record r's data at d: well formed (false: not, or it is only good at the
+ * host's load segment), and for a load segment delta further on */
+static bool frk_fit(const struct frk_blk *r, uint8_t *d, uint16_t delta)
+{
+	uint16_t *code = (uint16_t *)d;
+	const uint16_t *fx = (const uint16_t *)(d + 2u * r->code_hw + 2u * r->ninsn);
+	const uint16_t *rel = fx + 2u * r->nfix;
+	uint8_t *bytes = (uint8_t *)(rel + r->nrel);
+	bool ok = r->ninsn && r->ninsn <= XJ_MAXI && r->ehw < r->code_hw && r->x86_len && (r->mode < 8 || r->mode == (7 | XJ_FLAT));
+	for (unsigned j = 0; ok && j < r->nfix; j++) {
+		unsigned hw = fx[2 * j], kind = fx[2 * j + 1] >> 12, arg = fx[2 * j + 1] & 0xfff;
+		ok = hw + 2u <= r->code_hw &&
+			(kind == FX_VOL ? FXV_AT(arg) + FXV_N(arg) <= r->x86_len :
+			 kind == FX_MOVW ? arg + 2u <= r->x86_len : (kind == FX_BL || kind == FX_BW) && arg < XJ_NSTUBS);
+	}
+	for (unsigned j = 0; ok && j < r->nrel; j++)
+		ok = rel[j] + 2u <= r->x86_len;
+	if (!ok || (delta && (r->flags & FB_FIXED) && !(r->mode & 4)))
+		return false;
+	if (delta) {
+		for (unsigned j = 0; j < r->nrel; j++) {
+			uint16_t w = (uint16_t)(bytes[rel[j]] | bytes[rel[j] + 1] << 8) + delta;
+			bytes[rel[j]] = (uint8_t)w;
+			bytes[rel[j] + 1] = (uint8_t)(w >> 8);
+		}
+		for (unsigned j = 0; j < r->nfix; j++)
+			if (fx[2 * j + 1] >> 12 == FX_MOVW) {
+				unsigned b = fx[2 * j + 1] & 0xfff;
+				xe_movw_at(code + fx[2 * j], bytes[b] | bytes[b + 1] << 8);
+			}
+		frk_stat_moved += r->nrel != 0;
+	}
+	return true;
+}
+
+#if FRK_FLASH
+#include "frank/flash.h"
+#include "pico/time.h"
+#include "xjit/xj_fls.inc"
+#endif
+
+static void frk_fresh(void)
+{
+#if FRK_LEND
+	xj_lent_back();
+	frk_xwant = false;
+	frk_nlend = 0;
+	gfx_offer = frk_lend_on ? frk_offer : NULL;
+#endif
+	frk_pins_known = false;
+	frk_npin = 0;
+	frk_gave_up = false;
+	frk_thr_n = 0;
+	frk_pin_now = frk_pin_pct;
+	frk_pm_on = false;
+	frk_late = false;
+	frk_nlate = 0;
+	frk_refill = true;
 }
 
 /* the sidecar into the store (frk_n blocks after it; 0: not used) */
@@ -494,6 +768,18 @@ static void frk_load(uint16_t psp, int kind, uint32_t ident, frk_read_fn rd, voi
 		printf("frk: %s: %s, not used\n", frk_name, why);
 		return;
 	}
+#if FRK_FLASH
+	fls_dead = NULL;
+	/* (more than half the store: the rest would be too small for the code
+	 * it lacks. Doom 286, a demo it wasn't recorded with: 19 frames a
+	 * second, not 27) */
+	if (frk_flash_on && sizeof h + 24 * h.nblk + h.data_bytes + 4 * frk_hsize_for(h.nblk) + FRK_TAIL > frk_size / 2 &&
+	    fls_load(&h, fsize, psp, rd, ctx)) {
+		xj_keep_n = 0;
+		frk_fresh();
+		return;
+	}
+#endif
 	/* the records (half the store at most), then as many blocks' data as
 	 * fit with their hash */
 	uint32_t nrec = h.nblk;
@@ -531,40 +817,14 @@ static void frk_load(uint16_t psp, int kind, uint32_t ident, frk_read_fn rd, voi
 	frk_nmiss = 0;
 	xj_keep_n = 0;
 	const uint16_t delta = (uint16_t)(psp - h.base_seg);
-	unsigned moved = 0;
+	frk_stat_moved = 0;
 	for (unsigned i = 0; i < k; i++) {
 		struct frk_blk *r = &recs[i];
 		uint8_t *d = data + r->data;
-		uint16_t *code = (uint16_t *)d;
-		const uint16_t *fx = (const uint16_t *)(d + 2u * r->code_hw + 2u * r->ninsn);
-		const uint16_t *rel = fx + 2u * r->nfix;
-		uint8_t *bytes = (uint8_t *)(rel + r->nrel);
-		bool ok = r->ninsn && r->ninsn <= XJ_MAXI && r->ehw < r->code_hw && r->x86_len && (r->mode < 8 || r->mode == (7 | XJ_FLAT));
-		for (unsigned j = 0; ok && j < r->nfix; j++) {
-			unsigned hw = fx[2 * j], kind = fx[2 * j + 1] >> 12, arg = fx[2 * j + 1] & 0xfff;
-			ok = hw + 2u <= r->code_hw &&
-				(kind == FX_VOL ? (arg & 0x7ff) + (arg & 0x800 ? 4u : 2u) <= r->x86_len :
-				 kind == FX_MOVW ? arg + 2u <= r->x86_len : (kind == FX_BL || kind == FX_BW) && arg < XJ_NSTUBS);
-		}
-		for (unsigned j = 0; ok && j < r->nrel; j++)
-			ok = rel[j] + 2u <= r->x86_len;
 		r->flags &= ~FB_DEAD;
-		if (!ok || (delta && (r->flags & FB_FIXED) && !(r->mode & 4))) {
+		if (!frk_fit(r, d, delta)) {
 			r->flags |= FB_DEAD;
 			continue;
-		}
-		if (delta) {
-			for (unsigned j = 0; j < r->nrel; j++) {
-				uint16_t w = (uint16_t)(bytes[rel[j]] | bytes[rel[j] + 1] << 8) + delta;
-				bytes[rel[j]] = (uint8_t)w;
-				bytes[rel[j] + 1] = (uint8_t)(w >> 8);
-			}
-			for (unsigned j = 0; j < r->nfix; j++)
-				if (fx[2 * j + 1] >> 12 == FX_MOVW) {
-					unsigned b = fx[2 * j + 1] & 0xfff;
-					xe_movw_at(code + fx[2 * j], bytes[b] | bytes[b + 1] << 8);
-				}
-			moved += r->nrel != 0;
 		}
 		uint32_t lin = frk_csbase(r) + r->eip;
 		unsigned hh = frk_hashof(lin);
@@ -573,19 +833,12 @@ static void frk_load(uint16_t psp, int kind, uint32_t ident, frk_read_fn rd, voi
 		frk_hash[hh] = i + 1;
 	}
 #if !XJ_AOT
-	xj_far_n = k < XJ_FAR_BLKS ? k : XJ_FAR_BLKS;
+	xj_far_n = k < xj_far_max ? k : xj_far_max;
 	for (unsigned i = 0; i < xj_far_n; i++)
 		xj_far_decl(i, (const uint16_t *)(data + recs[i].data), recs[i].code_hw);
 #endif
 	frk_n = k;
-	frk_stat_moved = moved;
-	frk_pins_known = false;
-	frk_gave_up = false;
-	frk_thr_n = 0;
-	frk_pm_on = false;
-	frk_late = false;
-	frk_nlate = 0;
-	frk_refill = true;
+	frk_fresh();
 	printf("frk: %s: %u of %lu blocks, %lu KB%s\n", frk_name, k, (unsigned long)h.nblk,
 	       (unsigned long)((data + end - frk_store) / 1024), delta ? " (loaded at another segment)" : "");
 }
@@ -610,13 +863,23 @@ void frk_print(void)
 	       "%lu flushes kept them, %lu blocks not in the store; hot code asked for %lu found, %lu empty, %lu not\n",
 	       frk_n ? frk_name : "-", frk_n, (unsigned long)(frk_size / 1024), (unsigned long)frk_stat_pull,
 	       (unsigned long)frk_stat_vfail, (unsigned long)frk_stat_moved, frk_npin,
-	       (unsigned long)(frk_stat_pinhw * 2 / 1024), frk_pin_pct, frk_gave_up ? " until it was too small" : "",
+	       (unsigned long)(frk_stat_pinhw * 2 / 1024), frk_pin_now, frk_gave_up ? " until it was too small" : "",
 	       (unsigned long)frk_stat_prefill, frk_hot,
 	       (unsigned long)xj_stat_kflush, (unsigned long)frk_stat_fresh, (unsigned long)xj_stat_hot[0],
 	       (unsigned long)xj_stat_hot[1], (unsigned long)xj_stat_hot[2]);
 #if !XJ_AOT
 	printf("frk: %lu blocks run from PSRAM (%s, after %u runs); %u links into the cache noted, %lu not made\n",
 	       (unsigned long)xj_stat_far, frk_far_on ? "on" : "off", frk_far_hot, xj_nundo, (unsigned long)xj_stat_lfull);
+#endif
+#if FRK_LEND
+	printf("frk: %u of the pins in the VGA's unused SRAM (last: %lu, %lu KB), %u links to them, given back %lu times\n", xj_x1 - xj_x0,
+	       (unsigned long)frk_stat_lent, (unsigned long)(frk_stat_lentb / 1024), xj_nlentl, (unsigned long)frk_stat_unlent);
+#endif
+#if FRK_FLASH
+	if (fls_dead && frk_n)
+		printf("frk: from the flash: %u of %u blocks copied, %lu of %lu KB; full %lu times\n", xj_far_n, xj_far_max,
+		       (unsigned long)((fls_free - fls_first) / 1024),
+		       (unsigned long)((fls_end - fls_first) / 1024), (unsigned long)frk_stat_refill);
 #endif
 	for (unsigned i = 0; frk_miss && i < FRK_MISS; i++)
 		if (frk_miss[2 * i])
@@ -692,8 +955,12 @@ void frk_attach(uint16_t psp, uint16_t paras, int kind, uint32_t ident, const ch
 #if FCORE_ENABLE
 	const uint8_t was_hot = fc_hot_runs;
 #endif
-	if (frk_n)
+	if (frk_n && !frk_fls())
 		frk_lend_rest();
+#if FRK_FLASH
+	else if (frk_n && fls_ring)
+		xj_l2_init(fls_end, fls_ring, fls_ring / 16);
+#endif
 #if FCORE_ENABLE
 	if (frk_n && frk_hot) {
 		frk_saved_hot = was_hot;
@@ -707,6 +974,9 @@ void frk_exit(uint16_t psp)
 	if (frk_n && psp == frk_psp) {
 		frk_n = 0;
 		xj_drop();
+#if FRK_LEND
+		gfx_offer = NULL;
+#endif
 #if FCORE_ENABLE
 		if (frk_hot)
 			fc_hot_runs = frk_saved_hot;
@@ -1050,7 +1320,7 @@ static void frk_write(void)
 	for (unsigned i = 1; i < xj_nblks; i++) {
 		const struct xj_blk *bk = &xj_blks[i];
 		const struct xj_aot_info *a = &xj_aot[i];
-		if (!bk->ninsn || bk->mode == XJ_DEAD || (a->flags & XA_SKIP) || !a->code_hw || (bk->csbase & 15) ||
+		if (!bk->ninsn || xj_isdead(bk) || (a->flags & XA_SKIP) || !a->code_hw || (bk->csbase & 15) ||
 		    (bk->mode & 4 ? bk->csbase >> 23 != 0 : (bk->csbase >> 4) < frk_rec.psp ||
 		     (bk->csbase >> 4) >= (uint32_t)frk_rec.psp + frk_rec.paras))
 			continue;

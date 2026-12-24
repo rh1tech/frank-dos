@@ -65,7 +65,7 @@ static bool __attribute__((noinline)) xj_l2_pull(CPUI386 *cpu, struct xj_blk *bk
 						 uint16_t mode, uint32_t *bytes)
 {
 	const struct xj_l2rec *r = xj_l2_find(lin, csbase, mode);
-	if (r && xj_nvol && xj_vol_over(lin, r->x86_len) >= 0)
+	if (r && xj_nvol && xj_vol_over(lin, r->x86_len, 0) >= 0)
 		return false;           /* (it may have a patched constant as it was) */
 	if (!r || xj_mfree + r->ninsn > XJ_MPOOL || xj_free + r->code_hw > xj_code + XJ_CODE_BYTES / 2)
 		return false;
@@ -99,7 +99,7 @@ static void __attribute__((noinline)) xj_l2_put(CPUI386 *cpu, const struct xj_bl
 {
 	const uint16_t *e = xj_entry(bk);
 	const unsigned hw = xj_free - e;
-	if (xj_nvol && xj_vol_over(bk->lin, bytes) >= 0)
+	if (xj_nvol && xj_vol_over(bk->lin, bytes, 0) >= 0)
 		return;
 	if (!xj_l2_on || xj_l2_nfix > XJ_L2_FIX || xj_la_n > 2 || hw > 0xffff)
 		return;
@@ -158,12 +158,14 @@ void xj_l2_init(void *at, uint32_t ring, uint32_t tab)
 }
 
 #if EXEC1_OVERLAY
-/* xjit's tables at `at` (main.c takes them off the guest's memory). big:
- * with room for a sidecar's blocks (XJ_PSRAM_BYTES); else none of them and
- * no log of links to undo (XJ_PSRAM_SMALL: no block stays through a flush) */
-void xj_psram_init(void *at, bool big)
+/* xjit's tables at `at` (main.c takes them off the guest's memory): with
+ * room for far blocks run from a sidecar's store (XJ_PSRAM_BYTES), or for
+ * none and no log of links to undo (XJ_PSRAM_SMALL: no block stays through
+ * a flush) */
+void xj_psram_init(void *at, unsigned far)
 {
-	const unsigned n = XJ_BLKS + (big ? XJ_FAR_BLKS : 0);
+	const unsigned n = XJ_BLKS + far;
+	xj_far_max = far;
 	xj_blks = at;
 	xj_hash = (uint16_t *)(xj_blks + n);
 	xj_heat = (struct xj_heat *)(xj_hash + XJ_HASH);
@@ -171,9 +173,13 @@ void xj_psram_init(void *at, bool big)
 	xj_mpool = xj_mstart + n;
 	xj_pnext = xj_mpool + XJ_MPOOL;
 	xj_blen = xj_pnext + n;
-	xj_undo = (struct xj_undo *)(((uintptr_t)(xj_blen + n) + 3) & ~(uintptr_t)3);
-	memset(at, 0, big ? XJ_PSRAM_BYTES : XJ_PSRAM_SMALL);
+	xj_site = (struct xj_site *)(((uintptr_t)(xj_blen + n) + 3) & ~(uintptr_t)3);
+	xj_undo = far ? (struct xj_undo *)(xj_site + XJ_SITES) : NULL;
+	xj_lentl = far ? xj_undo + XJ_UNDO : NULL;
+	memset(at, 0, far ? XJ_PSRAM_BYTES(far) : XJ_PSRAM_SMALL);
 }
+_Static_assert(sizeof(struct xj_blk) == 16 && sizeof(struct xj_undo) == 16 && (XJ_UNDO + XJ_LENTL) * 16u <= 40u * 1024u,
+	       "xjit: a block's share of the tables (jit16.h's XJ_PSRAM_BYTES)");
 _Static_assert(6 * XJ_BLKS + sizeof(struct xj_blk) * XJ_BLKS + 2 * XJ_HASH + sizeof(struct xj_heat) * XJ_HEAT +
-	       2 * XJ_MPOOL + 4 <= XJ_PSRAM_SMALL, "xjit: its PSRAM without sidecars (jit16.h's XJ_PSRAM_SMALL)");
+	       2 * XJ_MPOOL + 4 + sizeof(struct xj_site) * XJ_SITES <= XJ_PSRAM_SMALL, "xjit: its PSRAM without sidecars (jit16.h's XJ_PSRAM_SMALL)");
 #endif

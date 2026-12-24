@@ -96,7 +96,8 @@ typedef struct {
 	uint32_t imm;
 	uint16_t imm2;
 	uint8_t immsz;          /* bytes of imm */
-	uint32_t vol;           /* (the translator's: imm is read from here at run time, xj_vol; 0: a constant) */
+	uint8_t dispoff;        /* where a 32-bit disp is, from the start (0: none) */
+	uint32_t vol, vdisp;    /* (the translator's: imm, disp are read from here at run time, xj_vol; 0: constants) */
 } xj_insn;
 
 /* code: the bytes (at least 15 readable); code32: CS.D */
@@ -180,11 +181,13 @@ static inline void xj_decode(xj_insn *d, const uint8_t *code, bool code32)
 					rm = sib & 7;
 					if (rm == 5 && d->mod == 0) {
 						d->base = XR_NONE;
+						d->dispoff = p - code;
 						d->disp = (int32_t)(p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24);
 						p += 4;
 					} else
 						d->base = rm;
 				} else if (rm == 5 && d->mod == 0) {
+					d->dispoff = p - code;
 					d->disp = (int32_t)(p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24);
 					p += 4;
 				} else
@@ -192,6 +195,7 @@ static inline void xj_decode(xj_insn *d, const uint8_t *code, bool code32)
 				if (d->mod == 1)
 					d->disp = (int8_t)*p++;
 				else if (d->mod == 2) {
+					d->dispoff = p - code;
 					d->disp = (int32_t)(p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24);
 					p += 4;
 				}
@@ -249,6 +253,7 @@ static inline void xj_decode(xj_insn *d, const uint8_t *code, bool code32)
 			d->disp = p[0] | p[1] << 8;
 			p += 2;
 		} else {
+			d->dispoff = p - code;
 			d->disp = (int32_t)(p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24);
 			p += 4;
 		}

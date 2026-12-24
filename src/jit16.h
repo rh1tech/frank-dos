@@ -23,15 +23,18 @@
 #define GFX_PSRAM_BYTES 0u
 #endif
 /* jit=4's (src/xjit) block table, the same way */
-#define XJ_PSRAM_BYTES (384u * 1024u)
-#define XJ_PSRAM_SMALL (160u * 1024u)    /* (frk=0: no sidecars) */
+/* with sidecars: that, the log of links to undo, and the blocks run from
+ * the store, far of them (about one per 112 bytes of it) */
+#define XJ_PSRAM_BYTES(far) ((XJ_PSRAM_SMALL + 40u * 1024u + 22u * (far) + 4095u) & ~4095u)
+#define XJ_FAR_FOR(store) ((store) / 112u < 8192u ? (store) / 112u : 8192u)
+#define XJ_PSRAM_SMALL (120u * 1024u)    /* (frk=0: no sidecars) */
 /* (jit=4: the translated blocks kept past the code cache, xj_l2.inc: a ring
  * and its table, powers of two) */
 #define XJ_L2_RING (64u * 1024u)         /* (small: frk=0 leaves the RAM to the program, Duke Nukem 3D's 6.8 MB) */
 #define XJ_L2_TAB  (4u * 1024u)
 void xj_l2_init(void *at, uint32_t ring, uint32_t tab);
 #if XJIT_ENABLE
-void xj_psram_init(void *at, bool big);
+void xj_psram_init(void *at, unsigned far);
 #endif
 #if JIT16 || XJIT_ENABLE
 void jit_note_write(uint32_t addr, uint32_t len);

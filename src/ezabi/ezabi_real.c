@@ -52,6 +52,11 @@ void ezabi_real_pc_flags(int *pcspk, int *adlib, int *sb16, int *tandy, int *cov
 
 uint8_t *ezabi_video_buffer(uint32_t *size)
 {
+#if GFX_SPLIT
+	gfx_offer = NULL;       /* (a native program draws there: none of it lent till the next sidecar) */
+	if (gfx_reclaim)
+		gfx_reclaim();
+#endif
 	if (size)               /* (GFX_SPLIT: the SRAM part, gfx_mem.h) */
 #if GFX_SPLIT
 		*size = GFX_LO_BYTES;

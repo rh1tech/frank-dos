@@ -574,6 +574,15 @@ void __not_in_flash_func(video_out_process_deferred)(void) {
     new_frame();
 }
 
+bool video_out_sram_only(void) {
+    if (!vga_state || current_mode != 1 || osd_is_visible()) return false;
+    const uint32_t v = vga_state->sr[3];        /* (the font's slots, 32 KB each: vga_get_font_ptr) */
+    const uint32_t a = ((v >> 4) & 1) | ((v << 1) & 6), b = ((v >> 5) & 1) | ((v >> 1) & 6);
+    return (uintptr_t)vga_state >= SRAM_BASE && (uintptr_t)vga_state < SRAM_END &&
+           (a + 1) * 32768u <= GFX_LO_BYTES && (b + 1) * 32768u <= GFX_LO_BYTES &&
+           ((uint32_t)frame_vram_offset << 2) + 60u * (uint32_t)text_stride_cells * 4u <= GFX_LO_BYTES;
+}
+
 void video_out_set_vga_state(VGAState *s) { vga_state = s; }
 
 void video_out_init(void) {

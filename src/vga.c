@@ -1381,7 +1381,24 @@ static void __not_in_flash_func(vga_planar_update)(VGAState *s)
             q->one = q->mem + __builtin_ctz(pl);
     }
 }
-#define VGA_WIN_CHECK(s) do { if (vga_win_key(s) != vga_win_now) vga_win_update(s); vga_planar_update(s); } while (0)
+#if GFX_SPLIT
+void (*gfx_reclaim)(void);
+void (*gfx_offer)(void);
+static const VGAState *vga_the;
+static inline __attribute__((always_inline)) bool vga_high_unused(const VGAState *s)
+{
+    return (s->sr[4] & 8) && (s->gr[6] >> 2 & 3) == 1 && !s->bank_offset &&
+        !(s->vbe_regs[VBE_DISPI_INDEX_ENABLE] & VBE_DISPI_ENABLED);
+}
+bool vga_high_free(void)
+{
+    return vga_the && vga_high_unused(vga_the);
+}
+#define VGA_LENT_CHECK(s) do { if (gfx_reclaim && !vga_high_unused(s)) gfx_reclaim(); } while (0)
+#else
+#define VGA_LENT_CHECK(s) do { } while (0)
+#endif
+#define VGA_WIN_CHECK(s) do { if (vga_win_key(s) != vga_win_now) vga_win_update(s); vga_planar_update(s); VGA_LENT_CHECK(s); } while (0)
 
 void __not_in_flash_func(vga_ioport_write)(VGAState *s, uint32_t addr, uint32_t val)
 {
@@ -2160,6 +2177,9 @@ VGAState *vga_init(char *vga_ram, int vga_ram_size,
 
     cpui386_planar.latch = &s->latch;
 #if GFX_SPLIT
+    vga_the = s;
+#endif
+#if GFX_SPLIT
     cpui386_planar.mem = gfx_buffer;
     cpui386_planar.mem_hi = gfx_hi;
     cpui386_planar.lo_bytes = GFX_LO_BYTES;
@@ -2508,6 +2528,7 @@ static void vga_initmode(VGAState *s)
         s->cr[i] = crtc[i];
 
     s->msr = 0x67;
+    VGA_LENT_CHECK(s);
 
     // clear screen
     for (int i = 0; i < s->vga_ram_size / 4; i++) {

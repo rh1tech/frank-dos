@@ -29,6 +29,15 @@
 extern uint8_t gfx_buffer[GFX_LO_BYTES];
 #define gfx_hi ((uint8_t *)GFX_HI_ADDR)
 
+/* The SRAM past 64 KB is lent to the translator (xj_frk.inc) while the VGA
+ * is in a mode that can't reach it: chain 4 (mode 13h), its window at
+ * A0000h, no VBE bank. gfx_reclaim (set while it is lent) takes it back,
+ * zeroed; the VGA calls it when a register write ends that. */
+#define GFX_LEND_FROM (64u << 10)
+extern void (*gfx_reclaim)(void);
+extern void (*gfx_offer)(void);         /* (the translator's: the memory has been free for a while) */
+bool vga_high_free(void);
+
 /* [a, a + n) all in SRAM or all in PSRAM */
 #define GFX_ONE_PIECE(a, n) ((a) >= GFX_LO_BYTES || (a) + (n) <= GFX_LO_BYTES)
 

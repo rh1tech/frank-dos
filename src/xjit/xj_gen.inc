@@ -146,6 +146,8 @@ static bool xj_native_ok(const xj_insn *d, uint16_t mode)
 	case 0xca: case 0xcb: case 0x9a: case 0xea:     /* far transfers (real mode) */
 		return !pm && d->osz == 2;
 	case 0xc0: case 0xc1: case 0xd0: case 0xd1: {
+		if (d->vol)             /* (a patched count: as by CL) */
+			return d->reg != 2 && d->reg != 3;
 		int c = xj_shcount(d), size = d->op & 1 ? d->osz * 8 : 8;
 		switch (d->reg) {
 		case 4: case 5: case 6:
@@ -160,6 +162,8 @@ static bool xj_native_ok(const xj_insn *d, uint16_t mode)
 	case 0xd2: case 0xd3:           /* by CL (a flag read after it: cpu_exec1's) */
 		return d->reg != 2 && d->reg != 3;
 	case 0x1a4: case 0x1ac: {       /* SHLD SHRD by an immediate (as above) */
+		if (d->vol)
+			return d->osz == 4;
 		int c = d->imm & 0x1f;
 		return c != 0 && c < d->osz * 8;
 	}
@@ -221,8 +225,8 @@ static void xj_flags_ud(const xj_insn *d, uint16_t mode, uint8_t *use, uint8_t *
 		*def = F_ALL;
 		return;
 	case 0xc0: case 0xc1: case 0xd0: case 0xd1:
-		if (!xj_shcount(d))
-			return;
+		if (d->vol || !xj_shcount(d))
+			return;         /* (a patched count may be 0) */
 		if (d->reg == 2 || d->reg == 3) {
 			*use = F_CF;
 			*def = F_CF | F_OF;
@@ -232,7 +236,8 @@ static void xj_flags_ud(const xj_insn *d, uint16_t mode, uint8_t *use, uint8_t *
 			*def = F_ALL;
 		return;
 	case 0x1a4: case 0x1ac:
-		*def = F_ALL;
+		if (!d->vol)
+			*def = F_ALL;
 		return;
 	case 0x70 ... 0x7f: case 0x180 ... 0x18f: case 0x190 ... 0x19f:
 		*use = xj_cc_use[d->op & 15];
@@ -293,12 +298,30 @@ static void xg_movimm(xj_tr *t, int rd, uint32_t v, int which)
 	xe_movi(&t->b, rd, v);
 }
 
-/* rd (not r2) = d's patched immediate, as it is in the code now */
+/* rd = the n bytes at linear `at` in the code now (tmp: a scratch, not rd) */
+static void xg_vol_at(xj_tr *t, int rd, int tmp, uint32_t at, int n)
+{
+	xe_ldst(&t->b, LS_LDR, tmp, R12, XJ_OFF(xj_mem));
+	xe_movi(&t->b, rd, at);
+	xe_ldstr(&t->b, n == 4 ? LS_LDR : n == 2 ? LS_LDRH : LS_LDRB, rd, tmp, rd, 0);
+}
+
+/* rd (not r2) = d's patched immediate, as it is in the code now (83: sign-extended) */
 static void xg_vol(xj_tr *t, int rd, const xj_insn *d)
 {
-	xe_ldst(&t->b, LS_LDR, R2, R12, XJ_OFF(xj_mem));
-	xe_movi(&t->b, rd, d->vol);
-	xe_ldstr(&t->b, d->immsz == 4 ? LS_LDR : LS_LDRH, rd, R2, rd, 0);
+	xg_vol_at(t, rd, R2, d->vol, d->immsz);
+	if (d->op == 0x83)
+		xe_sxtb(&t->b, rd, rd);
+}
+
+/* rd = a shift's count at run time: CL's, or a patched one's (tmp: a scratch) */
+static void xg_count(xj_tr *t, int rd, int tmp)
+{
+	if (t->cvol) {
+		xg_vol_at(t, rd, tmp, t->cvol, 1);
+		xe_ubfx(&t->b, rd, rd, 0, 5);
+	} else
+		xe_ubfx(&t->b, rd, RG(XR_CX), 0, 5);
 }
 
 static inline int xg_szi(int size)
@@ -320,7 +343,7 @@ static void xg_flat(xj_tr *t, bool st, int size, uint16_t *stub)
 	static const int k[2][3] = { { LS_LDRB, LS_LDRH, LS_LDR }, { LS_STRB, LS_STRH, LS_STR } };
 	xj_buf *b = &t->b;
 	const int A = st ? R1 : R0;
-	xj_flat_look(b, A, size / 8);
+	xj_flat_look(b, A);
 	xj_fwd here = xe_fwd(b, FWD_CBNZ, R3);
 	xe_bl(b, stub);
 	xj_fwd done = xe_fwd(b, FWD_B, 0);
@@ -381,6 +404,16 @@ static void xg_ea(xj_tr *t, const xj_insn *d, int rd)
 				xe_uxth(b, rd, RG(d->base));
 		} else
 			xe_movi(b, rd, disp & 0xffff);
+		return;
+	}
+	if (d->vdisp) {                 /* (the program patches it) */
+		xg_vol_at(t, R3, R2, d->vdisp, 4);
+		if (d->index != XR_NONE)
+			xe_dpr(b, DP_ADD, false, R3, R3, RG(d->index), SH_LSL, d->scale);
+		if (d->base != XR_NONE)
+			xe_dpr(b, DP_ADD, false, rd, RG(d->base), R3, SH_LSL, 0);
+		else
+			xe_mov(b, rd, R3);
 		return;
 	}
 	if (d->base != XR_NONE && d->index != XR_NONE)
@@ -911,7 +944,7 @@ static void xg_shift_dead(xj_tr *t, int kind, int size, int c, int rd, int ra)
 			xe_mov(b, rd, v);
 		return;
 	}
-	xe_ubfx(b, R3, RG(XR_CX), 0, 5);
+	xg_count(t, R3, LR);            /* (v may be r2) */
 	if (kind == 0)
 		xe_dpi(b, DP_RSB, false, R3, R3, 32);
 	xe_shr(b, false, rd, v, type, R3);
@@ -923,7 +956,7 @@ static void xg_shd_dead(xj_tr *t, bool right, int size, int c, int rd, int ra, i
 	xj_buf *b = &t->b;
 	const int in = right ? SH_LSL : SH_LSR, sh = right ? SH_LSR : SH_LSL;
 	if (c < 0) {                    /* (by CL, 32 bits: by 0 the shift by 32 gives 0) */
-		xe_ubfx(b, R3, RG(XR_CX), 0, 5);
+		xg_count(t, R3, R2);
 		xe_dpi(b, DP_RSB, false, R2, R3, 32);
 		xe_shr(b, false, R2, ry, in, R2);
 		xe_shr(b, false, R3, ra, sh, R3);
@@ -947,21 +980,43 @@ static void xg_shd_dead(xj_tr *t, bool right, int size, int c, int rd, int ra, i
 static void xg_shift2(xj_tr *t, const xj_insn *d, int size)
 {
 	const bool two = d->op >= 0x100, rot = !two && d->reg < 2;
-	if (d->op == 0xd3 && d->reg >= 4 && !d->mem && size == 32 && (t->live & F_ALL)) {
+	t->cvol = d->vol;
+	if ((d->op == 0xd3 || (d->op == 0xc1 && d->vol)) && d->reg >= 4 && !d->mem && size == 32 && (t->live & F_ALL)) {
 		/* (by 0: nothing, the flags as they were, so C as the shift leaves it) */
 		if ((t->live & F_NZCV) && t->cinv)
 			xg_cflip(t);
-		xe_ubfx(&t->b, R1, RG(XR_CX), 0, 5);
+		xg_count(t, R1, R2);
 		xj_fwd none = xe_fwd(&t->b, FWD_CBZ, R1);
 		xg_shift_core(t, d->reg, size, -1, RG(d->rm), RG(d->rm));
 		xe_fix(&t->b, none);
+		return;
+	}
+	if ((d->op == 0x1a4 || d->op == 0x1ac) && !d->vol && !d->mem && size == 32 && (t->live & F_ALL)) {
+		/* (by an immediate: ORRS's shifted operand leaves CF in C, the
+		 * last bit out; OF: the top changed; AF 0. Heretic's sound
+		 * mixer has 8000 a second) */
+		const bool right = d->op == 0x1ac;
+		const int c = d->imm & 0x1f, r = RG(d->rm);
+		if (t->live & F_OF)
+			xe_mov(&t->b, LR, r);
+		xe_shi(&t->b, false, R2, RG(d->reg), right ? SH_LSL : SH_LSR, 32 - c);
+		xe_dpr(&t->b, DP_ORR, true, r, R2, r, right ? SH_LSR : SH_LSL, c);
+		if (t->live & F_OF) {
+			xe_mrs_apsr(&t->b, R3);
+			xe_dpr(&t->b, DP_EOR, false, R2, LR, r, SH_LSL, 0);
+			xg_setv(t, R2, 31);
+			xe_msr_apsr(&t->b, R3);
+		}
+		t->cinv = false;
+		xg_pf(t, r);
+		xg_af0(t, r);
 		return;
 	}
 	if (t->live & (rot ? F_CF | F_OF : F_ALL)) {
 		xj_emit_interp(t, d);
 		return;
 	}
-	const bool cl = d->op == 0xd2 || d->op == 0xd3 || d->op == 0x1a5 || d->op == 0x1ad;
+	const bool cl = d->vol || d->op == 0xd2 || d->op == 0xd3 || d->op == 0x1a5 || d->op == 0x1ad;
 	const int c = cl ? -1 : two ? (int)(d->imm & 0x1f) : xj_shcount(d);
 	int ra = R0, rd = R0;
 	if (d->mem) {
@@ -985,7 +1040,7 @@ static void xg_shift2(xj_tr *t, const xj_insn *d, int size)
 
 static void xg_shift(xj_tr *t, const xj_insn *d, int size)
 {
-	if (d->reg < 2) {
+	if (d->reg < 2 || d->vol) {
 		xg_shift2(t, d, size);
 		return;
 	}
@@ -1544,7 +1599,10 @@ static bool xj_emit_insn(xj_tr *t, const xj_insn *d)
 		return false;
 	}
 	case 0xb0 ... 0xb7:
-		xe_movi(b, R0, d->imm);
+		if (d->vol)
+			xg_vol(t, R0, d);
+		else
+			xe_movi(b, R0, d->imm);
 		xg_wr(t, d->op & 7, 8, R0);
 		return false;
 	case 0xb8 ... 0xbf:
@@ -1560,14 +1618,20 @@ static bool xj_emit_insn(xj_tr *t, const xj_insn *d)
 		return false;
 	case 0xa0: case 0xa1: {
 		int size = d->op & 1 ? osz : 8;
-		xe_movi(b, R0, d->asz == 2 ? (uint32_t)d->disp & 0xffff : (uint32_t)d->disp);
+		if (d->vdisp)
+			xg_vol_at(t, R0, R2, d->vdisp, 4);
+		else
+			xe_movi(b, R0, d->asz == 2 ? (uint32_t)d->disp & 0xffff : (uint32_t)d->disp);
 		xg_ld(t, d->seg, size);
 		xg_wr(t, XR_AX, size, R0);
 		return false;
 	}
 	case 0xa2: case 0xa3: {
 		int size = d->op & 1 ? osz : 8;
-		xe_movi(b, R1, d->asz == 2 ? (uint32_t)d->disp & 0xffff : (uint32_t)d->disp);
+		if (d->vdisp)
+			xg_vol_at(t, R1, R2, d->vdisp, 4);
+		else
+			xe_movi(b, R1, d->asz == 2 ? (uint32_t)d->disp & 0xffff : (uint32_t)d->disp);
 		xe_mov(b, R0, RG(XR_AX));
 		xg_st(t, d->seg, size);
 		return false;

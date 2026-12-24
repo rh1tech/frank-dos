@@ -92,19 +92,19 @@ sidecar/build-remote.sh HOST linux-x86_64 linux-aarch64 windows   # on a Linux h
 
 ## .FRK sidecars: programs translated ahead
 
-jit=4 translates a block only after it has run 16 times, and its SRAM code cache flushes when full. A sidecar removes the translation for one program: the host runner runs the program, translates every block it reaches the way the board would, and writes the result to `NAME.FRK`. Copied next to `NAME.EXE` on the card, it is read into PSRAM when DOS loads the program. The hottest blocks, by the host's counts, are copied into the SRAM code cache at once and stay there. The others run from PSRAM, where they lie. On the M2, with their sidecars and without: DOOM813H (real mode) 41.5 and 26.6 fps, Doom 286 26.8 and about 20 fps. The original DOOM 1.9 (32-bit, DOS/4GW, 320x200 at full detail) runs its demo3 at 27.6 fps with its sidecar, Sound Blaster effects and music, 33.8 without sound; the first 200 frames ran at about 5 fps on jit=2.
+jit=4 translates a block only after it has run 16 times, and its SRAM code cache flushes when full. A sidecar removes the translation for one program: the host runner runs the program, translates every block it reaches the way the board would, and writes the result to `NAME.FRK`. Copied next to `NAME.EXE` on the card, it is read into PSRAM when DOS loads the program. One that needs more than half of that store goes to the board's flash instead, at the program's first start: that takes 15 to 35 seconds, with a progress bar on the DOS screen, and later starts use the copy. (It is made for the memory address the program is loaded at: started from another shell or with other resident programs, it may be made again.) The hottest blocks, by the host's counts, are copied into the SRAM code cache at once and stay there. The others run from PSRAM, where they lie. On the M2, with their sidecars and without: DOOM813H (real mode) 55.4 and 26.6 fps, Doom 286 27.8 and about 20 fps. The original DOOM 1.9 (32-bit, DOS/4GW, 320x200 at full detail) runs its demo3 at about 32 fps with its sidecar, Sound Blaster effects and music; the first 200 frames ran at about 5 fps on jit=2.
 
 What a sidecar brings depends on the game. It helps where the code that runs is larger than the SRAM code cache, or where new code keeps turning up:
 
 | Program (M2, 504 MHz) | Without | With its sidecar |
 |---|---|---|
-| Doom 286 | about 20 fps | 26.8 fps |
-| DOOM813H (real mode) | 26.6 fps | 41.5 fps |
-| Heretic 1.2 shareware | 5-6 pictures/s | 6-7 pictures/s |
+| Doom 286 | about 20 fps | 27.8 fps |
+| DOOM813H (real mode) | 26.6 fps | 55.4 fps |
+| Heretic 1.2 shareware | 5-6 pictures/s | 12.8 fps |
 | Wolfenstein 3D | 35-37 fps | 35-37 fps (its hot code fits the cache as it is) |
 | Duke Nukem 3D 1.3D shareware | about 1 picture/s | none: it needs the store's memory for itself |
 
-Heretic and Duke are not playable at these speeds. They run correctly, but their code comes from PSRAM through a 16 KB cache.
+Duke is not playable at this speed, and Heretic is still slow. Record a sidecar with the game's sound set up, or the sound code won't be in it.
 
 Programs packed with EXEPACK, PKLITE and the like can have a sidecar too: their blocks are recorded after the program has unpacked itself. Out Run needs `loadfix outrun`.
 

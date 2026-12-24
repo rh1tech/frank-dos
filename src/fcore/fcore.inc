@@ -91,6 +91,7 @@ struct fc_win {
 	uword segok;
 };
 #if XJIT_ENABLE
+static bool xj_trap_write(CPUI386 *cpu, uword lin, uint8_t v);
 static bool fc_wslow;   /* (src/xjit: pages hold translated code) */
 #else
 #define fc_wslow false
@@ -150,6 +151,11 @@ static void FC_FUNC(fc_st_slow)(CPUI386 *cpu, int seg, uword lin, int n, uword v
 	fc_stat_slow++;
 	if (!(cpu->cr0 & CR0_PG) && segcheck(cpu, 2, seg, 0, n) && store_same(cpu, lin, n, v))
 		return;
+#if XJIT_ENABLE
+	/* (a RET over translated code: src/xjit's) */
+	if (n == 1 && fc_wslow && !(cpu->cr0 & CR0_PG) && segcheck(cpu, 2, seg, 0, 1) && xj_trap_write(cpu, lin, (uint8_t)v))
+		return;
+#endif
 	if (!segcheck(cpu, 2, seg, 0, n) || !translate_laddr(cpu, &o, 2, lin, n, cpu->cpl))
 		fc_raise();
 	if (n == 1)
