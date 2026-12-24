@@ -687,8 +687,9 @@ static inline void tlb_tag_identity(CPUI386 *cpu, uword laddr)
 /* A0000h-AFFFFh while the VGA maps it linearly (chain 4, all four planes:
  * mode 13h, the 256-colour VBE modes): each page's host address, 0 for a
  * page the VGA's own code must see. vga.c sets them (vga_win_update). A
- * tagged page is read and written like plain memory by every engine; load8
- * and store8 & co., which take the address alone, still find the VGA. */
+ * tagged page is read and written like plain memory, by hbase; load8 and
+ * store8 & co., which take the address alone, get it as ADDR_IO
+ * (translate_fast) and go to the VGA's code. */
 static uint8_t *vga_win_page[16];
 static struct tlb_entry *vga_win_tlb;
 
@@ -966,8 +967,11 @@ bool translate_fast(CPUI386 *cpu, OptAddr *res, int rwm, int seg, uword addr, in
 	struct tlb_entry *ent = &cpu->tlb.tab[lpgno % tlb_size];
 	if (likely(((rwm & 2) ? ent->wtag : ent->rtag) == lpgno &&
 		   (laddr & 0xfff) <= 0x1000u - size && cpu->seg[seg].limit != 0)) {
-		res->res = ADDR_OK1;
 		res->addr1 = ent->xaddr ^ laddr;
+		/* (the VGA's window is tagged too, with its host address in
+		 * hbase: by addr1 it must go to the VGA's code, or the store
+		 * lands in the guest RAM under A0000h) */
+		res->res = unlikely(in_iomem(res->addr1)) ? ADDR_IO : ADDR_OK1;
 		return true;
 	}
 	return translate(cpu, res, rwm, seg, addr, size, cpu->cpl);
