@@ -11,6 +11,8 @@ set(FRANK_BOARD "M2" CACHE STRING "Board: M2, M1, OP, Z0, NA, NB")
 if(NOT FRANK_SDK)
     set(FRANK_SDK ${CMAKE_CURRENT_LIST_DIR}/frank-sdk)
 endif()
+# VGA (FRANK_VIDEO_OUT=vga): the scanout that has the pairs mode
+set(FRANK_VGA_BACKEND "pio" CACHE STRING "VGA back-end")
 include(${FRANK_SDK}/cmake/board.cmake)
 include(${FRANK_SDK_DIR}/pico_sdk_import.cmake)
 

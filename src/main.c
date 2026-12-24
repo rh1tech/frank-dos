@@ -1050,7 +1050,15 @@ static void console_cmd(char *line) {
         if (line[5])
             vga_flips = 0;
     }
-    else if (!strcmp(line, "vstat")) {         /* the HDMI line IRQ: its longest run since the last vstat */
+    else if (!strcmp(line, "vstat")) {         /* the video line IRQ: its longest run since the last vstat */
+#if FRANK_VIDEO_OUT_VGA
+        extern volatile uint32_t vga_scan_frames, vga_scan_late, vga_scan_stalls, vga_scan_irq_max_us;
+        extern volatile uint32_t video_out_missed __attribute__((weak));
+        printf("vstat: vga frame %lu, line IRQ max %lu us, late %lu, stalls %lu, lines repeated %lu\n", (unsigned long)vga_scan_frames,
+               (unsigned long)vga_scan_irq_max_us, (unsigned long)vga_scan_late, (unsigned long)vga_scan_stalls,
+               &video_out_missed ? (unsigned long)video_out_missed : 0ul);
+        vga_scan_irq_max_us = 0;
+#else
         extern volatile uint32_t psxv_irq_max_us, psxv_resyncs, psxv_frame_count;
         extern volatile uint32_t psxv_late __attribute__((weak));     /* (HSTX's only) */
         extern volatile uint32_t video_out_missed __attribute__((weak));   /* (GFX_SPLIT's) */
@@ -1058,6 +1066,7 @@ static void console_cmd(char *line) {
                (unsigned long)psxv_irq_max_us, &psxv_late ? (unsigned long)psxv_late : 0ul, (unsigned long)psxv_resyncs,
                &video_out_missed ? (unsigned long)video_out_missed : 0ul);
         psxv_irq_max_us = 0;
+#endif
     }
     else if (!strcmp(line, "screen")) {        /* the text screen, as text */
         hle_screen();
