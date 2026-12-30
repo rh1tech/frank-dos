@@ -2848,6 +2848,8 @@ static int arm_elf_native_stack_acquire(ULONG size, uintptr_t *bottom,
   next = (cursor - size) & ~(uintptr_t)7u;
   if (next < arena_begin)
     return DE_NOMEM;
+  if (fdos_stacks_enter && !fdos_stacks_enter())
+    return DE_NOMEM;
 
   *previous_cursor = cursor;
   *bottom = next;
@@ -2864,6 +2866,8 @@ static void arm_elf_native_stack_release(uintptr_t bottom,
   /* Native EXEC is synchronous; stack reservations must unwind in LIFO order. */
   if (arm_elf_native_stack_cursor == bottom)
     arm_elf_native_stack_cursor = previous_cursor;
+  if (fdos_stacks_leave && arm_elf_native_stack_cursor == arm_elf_native_stack_arena_end())
+    fdos_stacks_leave();
 }
 
 /*

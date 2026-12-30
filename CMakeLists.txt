@@ -80,7 +80,7 @@ set(FDOS_SOURCES
     src/fdos/boot.c src/fdos/intr.c src/fdos/initclk.c src/fdos/initdisk.c src/fdos/dyninit.c
     src/fdos/config.cpp src/fdos/memmgr.cpp src/fdos/inithma.c src/fdos/dsk.cpp src/fdos/dosfns.cpp
     src/fdos/fcbfns.c src/fdos/lfnapi.c src/fdos/lfn_guest_proxy.cpp src/fdos/fatfs.cpp
-    src/fdos/fattab.cpp src/fdos/fatdir.cpp src/fdos/blockio.cpp src/fdos/chario.c src/fdos/kernel.c
+    src/fdos/fattab.cpp src/fdos/fatdir.cpp src/fdos/blockio.cpp src/fdos/filemap.cpp src/fdos/chario.c src/fdos/kernel.c
     src/fdos/native_devices.cpp src/fdos/kernel_guest_proxy.cpp src/fdos/mcb_proxy.cpp src/fdos/task.c
     src/fdos/fcom/fcom.c src/fdos/fcom/fcom_guest.cpp src/fdos/nls.c src/fdos/ioctl.c
     src/fdos/ioctl_guest_proxy.cpp src/fdos/fdos_21h.cpp src/fdos/fdos_2528.c src/fdos/fdos_29h.c
@@ -160,6 +160,8 @@ add_executable(frank_dos
     src/bbprofile.c
     src/autotype.c
     src/netredirect.c   # the SD card as a network drive (mapdrive.com)
+    src/qmi.c           # flash reads without a command; ~C qmi~
+    src/sdcache.c       # the card's sectors in free extended memory
 )
 target_include_directories(frank_dos PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}
@@ -273,6 +275,34 @@ target_compile_options(frank_dos PRIVATE -O3 -ffunction-sections -fdata-sections
 set_source_files_properties(src/video_out.c PROPERTIES COMPILE_OPTIONS "-fno-tree-loop-distribute-patterns")
 set_source_files_properties(src/fastloop_m33.S PROPERTIES COMPILE_FLAGS "-mcpu=cortex-m33 -mthumb")
 
+# jit=5, the default: the CPU core of murm386 (src/tcore), a library of its own
+# so that the linker script can put its SRAM into the CPU's overlay
+option(TCORE "murm386's fast interpreters and traces (jit=5)" ON)
+if(EMM OR NOT GFX_SPLIT)
+    set(TCORE OFF)
+endif()
+if(TCORE)
+    set(TC ${CMAKE_CURRENT_LIST_DIR}/src/tcore)
+    add_library(tcore STATIC ${TC}/xrip.c ${TC}/tc_arena.c ${TC}/tc_fpu.c
+        ${TC}/fast16_jit.c ${TC}/fast32_jit.c ${TC}/fast16_m33.S ${TC}/fast32_m33.S ${TC}/fast32p_m33.S ${TC}/dcp_double.S
+        ${TC}/xlat/x86_decode.c ${TC}/xlat/pm32_decode.c ${TC}/xlat/arm_emit.c ${TC}/xlat/pm32_mpu.c)
+    target_include_directories(tcore PRIVATE ${TC} $<TARGET_PROPERTY:frank_dos,INCLUDE_DIRECTORIES>)
+    target_compile_definitions(tcore PRIVATE $<TARGET_PROPERTY:frank_dos,COMPILE_DEFINITIONS>
+        NO_PAGING=1 FAST16=1 FAST16_JIT=1 FAST32=1 XLAT=1 XRIP_SRAM=0
+        XLAT_PM32=0 XLAT_PRECOMPILE=0 XRIP_IRQ_BRIDGE=0 ${TC_DIAG_DEFS}
+        # what a program with paging mostly writes to (Quake's screen and z-buffer) goes
+        # past the XIP cache, the MPU sees to the other users of it (past_pages.inl)
+        XLAT_MPU=1 F32_PAST_PAGES=1 F32_PAST_CACHE=1)
+    target_compile_options(tcore PRIVATE -O2 -fno-strict-aliasing -ffunction-sections -fdata-sections -w)
+    set_source_files_properties(${TC}/fast32_jit.c ${TC}/fast16_jit.c PROPERTIES COMPILE_OPTIONS "-Os")
+    # copied to where the display lends memory (lent_code.h): no relative calls
+    # out of there, no tables with addresses in it
+    set_source_files_properties(${TC}/tc_fpu.c PROPERTIES COMPILE_OPTIONS "-mlong-calls;-fno-jump-tables")
+    target_link_libraries(tcore PRIVATE pico_stdlib_headers pico_time_headers hardware_sync_headers)
+    target_compile_definitions(frank_dos PRIVATE TCORE_ENABLE=1)
+    target_link_libraries(frank_dos tcore)
+endif()
+
 add_library(fdos STATIC ${FDOS_SOURCES})
 set_source_files_properties(src/fdos/fcom/fcom.c PROPERTIES LANGUAGE CXX)
 target_include_directories(fdos BEFORE PRIVATE
@@ -295,7 +325,9 @@ target_include_directories(fdos PRIVATE $<TARGET_PROPERTY:frank_storage,INTERFAC
 # newlib-nano's number conversions are weak (NULL unless something references
 # them); the native application ABI's vsscanf (slot 102) needs them
 target_link_options(frank_dos PRIVATE -Wl,-u,_scanf_i -Wl,-u,_scanf_float -Wl,-u,_printf_float
-    -Wl,--gc-sections)
+    -Wl,--gc-sections
+    # (sdcache.c, between FatFs and the SDK's card drivers)
+    -Wl,--wrap=disk_read -Wl,--wrap=disk_write -Wl,--wrap=disk_ioctl -Wl,--wrap=disk_initialize)
 target_link_libraries(frank_dos
     fdos
     frank_video frank_audio frank_storage frank_input frank_rtc

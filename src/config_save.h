@@ -76,6 +76,15 @@ int config_get_psram_freq(void);
 void config_set_psram_freq(int mhz);
 int config_get_flash_freq(void);
 /* the real-mode JIT on (1) or the classic interpreter (0): at the next boot */
+/* the CPU cores (jit=): 0 classic, 2 the fast loops, 4 the x86 JIT, 5 Turbo
+ * (src/tcore: the fastest, the default where it is built) */
+#if TCORE_ENABLE
+#define JIT_DEFAULT 5
+#define JIT_KNOWN(n) ((n) == 0 || (n) == 2 || (n) == 4 || (n) == 5)
+#else
+#define JIT_DEFAULT 4
+#define JIT_KNOWN(n) ((n) == 0 || (n) == 2 || (n) == 4)
+#endif
 int config_get_jit(void);
 int config_get_frk(void);
 void config_set_frk(int kb);

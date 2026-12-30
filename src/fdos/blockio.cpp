@@ -91,7 +91,10 @@ using fdos_guest::request_ref;
   const dos_far_ptr dpb_device = dpbp.device();
   const UBYTE dpb_unit = dpbp.dpb_unit();
   const UBYTE dpb_subunit = dpbp.dpb_subunit();
-  const UWORD dpb_secsize = dpbp.dpb_secsize();
+  /* 0: no BPB yet (a floppy drive nobody has looked at). INT 25h must reach
+     INT 13h all the same: Norton SI hooks that vector to learn the BIOS
+     number of the drive, with or without a diskette in it. (murm386 v1.50) */
+  const UWORD dpb_secsize = dpbp.dpb_secsize() ? dpbp.dpb_secsize() : 512u;
   const UBYTE dpb_mdb = dpbp.dpb_mdb();
   const UWORD device_attr = dhdr_ref(dpb_device).attr();
 
@@ -249,10 +252,13 @@ static inline __attribute__((always_inline)) void move_buffer(dos_far_ptr bp, UW
   const dos_far_ptr prev_bp = MK_FP(FP_SEG(bp), prev);
   const dos_far_ptr next_bp = MK_FP(FP_SEG(bp), next);
   const dos_far_ptr first = MK_FP(FP_SEG(bp), firstbp);
-  const UWORD first_prev = buffer_ref(first).prev();
 
   buffer_ref(next_bp).prev(prev);
   buffer_ref(prev_bp).next(next);
+  /* After bp is out of the ring: bp may be the last one, the b_prev of the
+     first. With the value from before, bp was a ring of its own, and DOS had
+     one buffer from the first miss on. (murm386 v1.50) */
+  const UWORD first_prev = buffer_ref(first).prev();
   buffer_ref(bp).prev(first_prev);
   buffer_ref(bp).next(firstbp);
   buffer_ref(first).prev(bp_off);
@@ -435,6 +441,23 @@ BOOL dirty_buffers(REG COUNT dsk) {
 }
 
 /*      Write all disk buffers for one drive                            */
+/* does any buffer wait to be written? (filemap.cpp) */
+extern "C" BOOL buffers_unwritten(void)
+{
+  using fdos_guest::buffer_ref;
+  dos_far_ptr bp = blockio_lol.firstbuf();
+  const UWORD firstbp = FP_OFF(bp);
+  do
+  {
+    const buffer_ref b(bp);
+    if ((b.flag() & (BFR_VALID | BFR_DIRTY)) == (BFR_VALID | BFR_DIRTY))
+      return TRUE;
+    bp = MK_FP(FP_SEG(bp), b.next());
+  }
+  while (FP_OFF(bp) != firstbp);
+  return FALSE;
+}
+
 BOOL flush_buffers(REG COUNT dsk) {
   using fdos_guest::buffer_ref;
   dos_far_ptr bp = blockio_lol.firstbuf();

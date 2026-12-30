@@ -256,10 +256,11 @@ size_t strnlen(const char *s, size_t n);
 #define FDOS_TOP_GUARD (64u * 1024u)
 #define phys_mem_size ((unsigned long)(hle_ram_size - FDOS_TOP_GUARD))
 
-/* murm386 lends free PSRAM to its SD driver as a sector cache: not here */
+/* the free end of the extended memory is the SD card's sector cache (sdcache.c) */
 enum { SDCARD_FF_QSPI_OWNER_XMS = 1, SDCARD_FF_QSPI_OWNER_NATIVE = 2 };
 static inline void sdcard_enable_ff_dos_cache(void *base, size_t size) { (void)base; (void)size; }
-static inline void sdcard_ff_qspi_cache_set_floor(int owner, const void *floor) { (void)owner; (void)floor; }
+void sdcache_floor(int owner, const void *floor);
+#define sdcard_ff_qspi_cache_set_floor(owner, floor) sdcache_floor(owner, floor)
 void *dos_api_memcpy(void *dst, const void *src, size_t len);
 const void *dos_api_memchr(const void *src, int value, size_t len);
 void *nf_memset(void *ptr, int value, size_t len);

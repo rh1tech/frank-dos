@@ -365,7 +365,7 @@ void *__not_in_flash_func(dos_api_memcpy)(void *dst,
         extern int frank_printf(const char *fmt, ...);
         uintptr_t d = (uintptr_t)dst;
         static int n;
-        if (d + len > 0x117A0000u && d < 0x117C0000u && n++ < 20)
+        if (d + len > 0x117E0000u && d < 0x117F0000u && n++ < 20)
             frank_printf("app memcpy %p <- %p %u from %p\n", dst, src, (unsigned)len, __builtin_return_address(0));
     }
     uint8_t *d = (uint8_t *)dst;

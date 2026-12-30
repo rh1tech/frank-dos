@@ -49,6 +49,8 @@ static inline uint16_t xms_memory_kb(void) {
 /* Extended memory reported by CMOS starts at 1 MiB and includes the HMA;
  * the EMB pool excludes the first 64 KiB (HMA). */
 static uint32_t native_pool_size(void) {
+    if (fdos_stacks_top)        /* (frank-dos: all of the guest's RAM, psram_layout.h) */
+        return hle_ram_size > FDOS_XMS_EMB_BASE_PHYS ? (hle_ram_size - FDOS_XMS_EMB_BASE_PHYS) & ~1023u : 0;
     const size_t reserved = FDOS_XMS_EMB_BASE_PHYS + ARM_ELF_NATIVE_STACK_ARENA_SIZE;
     size_t usable = fdos_native_stack_top(psram_usable_size(), phys_mem_size);
     return usable > reserved ? (uint32_t)(usable - reserved) & ~1023u : 0;
@@ -259,8 +261,8 @@ fdos_psram_span *fdos_native_span_reserve(uint16_t owner, uint32_t size)
         !psram_find_gap(size, native_pool_size(), &base))
         return NULL;
     if (!native_spans) {
-        native_spans = (fdos_psram_span *)((uintptr_t)PSRAM_BASE_ADDR + top -
-                                           ARM_ELF_NATIVE_STACK_ARENA_SIZE);
+        native_spans = (fdos_psram_span *)((uintptr_t)PSRAM_BASE_ADDR +
+                                           (fdos_spans_at ? fdos_spans_at : top - ARM_ELF_NATIVE_STACK_ARENA_SIZE));
     }
     fdos_psram_span *span = &native_spans[slot];
     *span = (fdos_psram_span){ .base = base, .size = size, .owner = owner, .used = 1 };

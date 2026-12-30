@@ -36,9 +36,10 @@ MEMORY
     RAM(rwx) : ORIGIN =  0x20000000, LENGTH = 512k
     SCRATCH_X(rwx) : ORIGIN = 0x20080000, LENGTH = 4k
     SCRATCH_Y(rwx) : ORIGIN = 0x20081000, LENGTH = 4k
-    /* frank-dos: the native arena at the top of the 8 MB PSRAM (fdos/dosrt.h):
-     * the FreeDOS kernel's data, then its coroutine stacks */
-    PSRAM_FDOS(rwx) : ORIGIN = 0x117C0000, LENGTH = 64k
+    /* frank-dos: the native arena in the PSRAM behind the guest's VGA window,
+     * A0000h-BFFFFh, which no guest access gets to (fdos/dosrt.h): the FreeDOS
+     * kernel's data, then its coroutine stacks */
+    PSRAM_FDOS(rwx) : ORIGIN = 0x110A0000, LENGTH = 104k
     PSRAM(rwx) : ORIGIN = 0x11000000, LENGTH = 8192k
 }
 
@@ -65,6 +66,17 @@ SECTIONS
     .fdos_text : {
         . = ALIGN(4);
         *libfdos.a:*(.text* .rodata*)
+        . = ALIGN(4);
+        /* src/tcore (jit=5): below 0x10200000, its tables' encoding of flash */
+        /* (what fast32p calls, in one piece: src/tcore/lent_code.h) */
+        . = ALIGN(8);
+        __start_lent_text = .;
+        *libtcore.a:*(lent_text)
+        *libtcore.a:tc_fpu.c.o*(.text*)
+        . = ALIGN(8);
+        __stop_lent_text = .;
+        *libtcore.a:*(.text* .rodata* .xrip_cold* .lent*)
+        __tc_flash_end__ = .;
         . = ALIGN(4);
         *(.flash_hi_data*)      /* the built-in system diskette (tools/mkfloppy.py) */
         . = ALIGN(4);
@@ -228,7 +240,7 @@ SECTIONS
         *(vtable)
 
         /* (frank-dos: libxlat's go to the overlay's jit variant, below) */
-        *(EXCLUDE_FILE(*libxlat.a:*) .time_critical*)
+        *(EXCLUDE_FILE(*libxlat.a:* *libtcore.a:*) .time_critical*)
 
         /* remaining .text and .rodata; i.e. stuff we exclude above because we want it in RAM */
         *(.text*)
@@ -279,7 +291,52 @@ SECTIONS
         .ovl_fb { KEEP(*(.ovl_fb*)) . = ALIGN(4); }
         /* frank-dos: the fifth, src/xjit's translator and its code cache (jit=4) */
         .ovl_xj { KEEP(*(.ovl_xj*)) KEEP(*(.ovl_fc*)) . = ALIGN(4); }
+        /* frank-dos: the sixth, src/tcore (jit=5): murm386's core. Behind it, up
+         * to the end of the largest variant, is the arena of its traces */
+        .ovl_fast { *libtcore.a:*(.time_critical* .ram_4_ext_code* .data .data.* .bss .bss.* COMMON) . = ALIGN(8); }
     } > RAM AT> FLASH_HI
+    __ovl_end = .;
+    __ovl_fast_lma = LOADADDR(.ovl_fast);
+    __ovl_fast_size = SIZEOF(.ovl_fast);
+    __tc_arena_start__ = ADDR(.ovl_fast) + SIZEOF(.ovl_fast);
+    __xlat_arena_end__ = __ovl_end & ~7;
+    ASSERT(__tc_flash_end__ <= 0x10200000, "src/tcore's code must be in the first 2 MB of flash")
+    /* fast32 (src/tcore/fast32_m33.S), copied into that arena while a program
+     * of protected mode runs: what all of its variants have, and one of them */
+    .fast32 __tc_arena_start__ : {
+        __fast32_start__ = .;
+        KEEP(*(.fast32.both .fast32.both.*))
+        . = ALIGN(8);
+        __fast32_own__ = .;
+    } AT > FLASH_HI
+    __fast32_source__ = LOADADDR(.fast32);
+    OVERLAY __fast32_own__ : NOCROSSREFS AT(LOADADDR(.fast32) + SIZEOF(.fast32)) {
+        .fast32f {
+            KEEP(*(.fast32.text .fast32.text.*))
+            . = ALIGN(8);
+            KEEP(*(.fast32.data .fast32.data.*))
+            . = ALIGN(8);
+            __fast32f_end__ = .;
+        }
+        .fast32p {
+            KEEP(*(.fast32p.text .fast32p.text.*))
+            . = ALIGN(8);
+            KEEP(*(.fast32p.data .fast32p.data.*))
+            . = ALIGN(8);
+            __fast32p_end__ = .;
+        }
+        .fast32s {
+            KEEP(*(.fast32s.text .fast32s.text.*))
+            . = ALIGN(8);
+            KEEP(*(.fast32s.data .fast32s.data.*))
+            . = ALIGN(8);
+            __fast32s_end__ = .;
+        }
+    }
+    __fast32f_source__ = LOADADDR(.fast32f);
+    __fast32p_source__ = LOADADDR(.fast32p);
+    __fast32s_source__ = LOADADDR(.fast32s);
+    ASSERT(__fast32p_end__ + 8192 + 32768 <= __xlat_arena_end__, "src/tcore: too little SRAM for the traces")
     PROVIDE(__ovl_vma = ADDR(.ovl_classic));
     PROVIDE(__ovl_classic_lma = LOADADDR(.ovl_classic));
     PROVIDE(__ovl_classic_size = SIZEOF(.ovl_classic));
@@ -293,7 +350,7 @@ SECTIONS
     PROVIDE(__ovl_xj_lma = LOADADDR(.ovl_xj));
     PROVIDE(__ovl_xj_size = SIZEOF(.ovl_xj));
 
-    .tbss (NOLOAD) : {
+    .tbss __ovl_end (NOLOAD) : {
         . = ALIGN(4);
         __bss_start__ = .;
         __tls_base = .;

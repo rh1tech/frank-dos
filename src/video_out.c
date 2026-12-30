@@ -42,6 +42,9 @@
 #if GFX_SPLIT
 /* (the low 193 KB here, the rest in PSRAM: gfx_mem.h) */
 uint8_t gfx_buffer[GFX_LO_BYTES] __attribute__((aligned(4)));
+#if TCORE_ENABLE
+volatile uint32_t gfx_near = GFX_LO_BYTES;
+#endif
 #else
 uint8_t gfx_buffer[GFX_BYTES] __attribute__((aligned(4)));
 #endif
@@ -253,7 +256,7 @@ static __force_inline uint32_t scan_size(void) { return gfx_submode == 6 ? 164 :
 static __force_inline const uint8_t *scan_run(uint32_t off, uint32_t src_line) {
     off &= GFX_BYTES - 1;
     const uint32_t n = scan_size();
-    if (off + n <= GFX_LO_BYTES) return gfx_buffer + off;
+    if (off + n <= gfx_near) return gfx_buffer + off;
     const uint32_t k = src_line % (SCAN_POOL / n);
     if (scan_tag[k] == scan_key(off)) scan_last = scan_pool + k * (n / 4);
     else video_out_missed++;
@@ -513,7 +516,7 @@ void __not_in_flash_func(video_out_prefetch)(void) {
         if (s >= s0 + slots - 1) return;        /* (the slot is still to be shown) */
         next++;
         const uint32_t k = s % slots, key = off | (frame << 18) | 1u;
-        if (off + n <= GFX_LO_BYTES || scan_tag[k] == key) continue;
+        if (off + n <= gfx_near || scan_tag[k] == key) continue;
         scan_tag[k] = 0;
         __dmb();
         uint32_t *to = scan_pool + k * (n / 4);

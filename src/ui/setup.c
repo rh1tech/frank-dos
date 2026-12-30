@@ -63,16 +63,22 @@ typedef struct {
 static int cycle(int v, int n, int dir) { return (v + n + dir) % n; }
 static const char *on_off(int v) { return v ? "On" : "Off"; }
 
-static const int cores[] = {0, 2, 4};
-static const char *const core_names[] = {"Classic", "Fast loops", "x86 JIT"};
+#if TCORE_ENABLE
+static const int cores[] = {5, 4, 2, 0};
+static const char *const core_names[] = {"Turbo", "x86 JIT", "Fast loops", "Classic"};
+#else
+static const int cores[] = {4, 2, 0};
+static const char *const core_names[] = {"x86 JIT", "Fast loops", "Classic"};
+#endif
+#define CORES ((int)(sizeof(cores) / sizeof(cores[0])))
 static int core_index(void) {
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < CORES; i++)
         if (cores[i] == config_get_jit()) return i;
-    return 1;
+    return 0;
 }
 static void v_core(char *o, int c) { snprintf(o, (size_t)c, "%s", core_names[core_index()]); }
 static bool c_core(int dir) {
-    config_set_jit(cores[cycle(core_index(), 3, dir ? dir : 1)]);
+    config_set_jit(cores[cycle(core_index(), CORES, dir ? dir : 1)]);
     changed_restart = true;
     return false;
 }

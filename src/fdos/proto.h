@@ -214,6 +214,8 @@ VOID bpb_to_dpb(dos_far_ptr bpbp, dos_far_ptr dpbp);
 #endif
 CLUSTER link_fat(dos_far_ptr /* -> struct dpb */ x86_dpbp, CLUSTER Cluster1,
                  REG CLUSTER Cluster2);
+CLUSTER walk_chain(dos_far_ptr /* -> struct dpb */ x86_dpbp, CLUSTER cluster,
+                   CLUSTER steps, CLUSTER *done);
 CLUSTER next_cluster(dos_far_ptr /* -> struct dpb */ x86_dpbp, REG CLUSTER ClusterNum);
 BOOL is_free_cluster(dos_far_ptr /* -> struct dpb */ x86_dpbp, REG CLUSTER ClusterNum);
 

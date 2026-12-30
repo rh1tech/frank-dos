@@ -656,6 +656,10 @@ static inline bool __attribute__((always_inline)) plain_page(CPUI386 *cpu, uword
  * translate_fast and the fast loop take it as they take a paged one. The
  * entries go with tlb_clear when CR0.PG changes (MOV CR0), as paged ones do. */
 #include "jit16.h"
+#if TCORE_ENABLE
+#include "tcore/tcore.h"
+static bool tc_on, tc_started;  /* jit=5: the CPU is src/tcore's (the overlay's .ovl_fast) */
+#endif
 #ifndef XJIT_ENABLE
 #define XJIT_ENABLE 0           /* frank-dos: src/xjit, the x86 -> Thumb-2 translator (jit=4) */
 #endif
@@ -4531,7 +4535,8 @@ extern char __ovl_vma[], __ovl_classic_lma[], __ovl_classic_size[], __ovl_jit_lm
 /* mode: 0 the classic interpreter, 1 the compact one with the JIT,
  * 2 the 16-bit fast loop (FX16_ENABLE builds; else the classic one),
  * 3 the 16-bit block engine (FB16_ENABLE builds), 4 the x86 -> Thumb-2
- * translator (XJIT_ENABLE builds) */
+ * translator (XJIT_ENABLE builds), 5 murm386's core (TCORE_ENABLE builds:
+ * src/tcore; no other core's code is in SRAM then) */
 #if FCORE_ENABLE
 static void fc_select(bool on);
 #endif
@@ -4539,6 +4544,21 @@ void cpui386_select_core(int mode)
 {
 #if FCORE_ENABLE
 	fc_select(false);
+#endif
+#if TCORE_ENABLE
+	tc_on = tc_started = false;
+	if (mode == 5) {
+		extern char __ovl_fast_lma[], __ovl_fast_size[];
+#if XJIT_ENABLE
+		xj_on = false;
+		xj_release();
+#endif
+		memcpy(__ovl_vma, __ovl_fast_lma, (size_t)__ovl_fast_size);
+		__asm volatile ("dsb\n\tisb" ::: "memory");
+		fx16_on = false;
+		tc_on = true;
+		return;
+	}
 #endif
 #if XJIT_ENABLE
 	xj_on = false;
@@ -5472,6 +5492,16 @@ static void cpu_exception(CPUI386 *cpu);
 
 void cpui386_step(CPUI386 *cpu, int stepcount)
 {
+#if TCORE_ENABLE
+	if (tc_on) {
+		if (!tc_started) {
+			tc_started = true;
+			tcore_start(cpu);
+		}
+		tcore_step(cpu);
+		return;
+	}
+#endif
 	if ((cpu->flags & IF) && cpu->intr) {
 		cpu->intr = false;
 		cpu->halt = false;
@@ -5660,6 +5690,10 @@ void cpui386_reset_pm(CPUI386 *cpu, uint32_t start_addr)
 void IRAM_ATTR cpui386_raise_irq(CPUI386 *cpu)
 {
 	cpu->intr = true;
+#if TCORE_ENABLE
+	if (tc_on)
+		tcore_raise_irq();
+#endif
 }
 
 void cpui386_set_gpr(CPUI386 *cpu, int i, u32 val)
@@ -5703,6 +5737,17 @@ CPUI386 *cpui386_new(int gen, char *phys_mem, long phys_mem_size, CPU_CB **cb)
 	{
 		extern void *pcmalloc(long size);
 		size_t tlb_bytes = sizeof(struct tlb_entry) * tlb_size;
+#if TCORE_ENABLE
+		/* (jit=5 has no use for it: its 14 KB of SRAM are for the traces, and
+		 * what still clears it has one in PSRAM) */
+		static struct tlb_entry aside[tlb_size] __attribute__((section(".psram_bss")));
+		if (tc_on) {
+			void *sram = malloc(tlb_bytes);
+			if (sram)
+				tcore_spare(sram, tlb_bytes);
+			cpu->tlb.tab = aside;
+		} else
+#endif
 		cpu->tlb.tab = malloc(tlb_bytes);
 		if (!cpu->tlb.tab)
 			cpu->tlb.tab = pcmalloc(tlb_bytes);

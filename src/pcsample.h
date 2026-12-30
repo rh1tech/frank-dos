@@ -10,7 +10,9 @@
 
 /* RAM text window. cpu_exec1 sits at ~0x20002c5c and spans 119 KB. */
 #define PS_BASE    0x20000000u
-#define PS_SPAN    0x00040000u          /* 256 KB */
+#ifndef PS_SPAN
+#define PS_SPAN    0x00080000u          /* all of it */
+#endif
 #define PS_SHIFT   7                    /* 128-byte buckets = 8 KB histogram.
                                         * 64-byte buckets (16 KB) push RAM
                                         * near the point where pc_new() can no

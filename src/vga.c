@@ -1398,7 +1398,119 @@ bool vga_high_free(void)
 #else
 #define VGA_LENT_CHECK(s) do { } while (0)
 #endif
-#define VGA_WIN_CHECK(s) do { if (vga_win_key(s) != vga_win_now) vga_win_update(s); vga_planar_update(s); VGA_LENT_CHECK(s); } while (0)
+#if TCORE_ENABLE
+/* jit=5 (src/tcore, tc_vga.h): where the CPU's code reaches the VGA's memory
+ * past the functions below. The planes: up to VGA_LENT_FROM only. (murm386's
+ * vga.c) */
+#include "tcore/tc_vga.h"
+vga_direct_t vga_direct;
+VGAState *vga_lender;
+volatile bool vga_lent_look;
+_Static_assert(offsetof(vga_direct_t, linear) == 8 && offsetof(vga_direct_t, planar) == 12 && offsetof(vga_direct_t, reads) == 16 &&
+               offsetof(vga_direct_t, latch) == 20 && offsetof(vga_direct_t, read_shift) == 30, "fast16_m33.S, fast32_m33.S: VIDEO_...");
+static inline bool vga_plain(const VGAState *s)
+{
+    return !(s->gr[5] & 3) && s->gr[8] == 0xff && !(s->gr[3] | s->gr[1]);
+}
+/* the planes to write to have changed, and nothing else (vga_direct.near) */
+static void __not_in_flash_func(vga_direct_planes)(const VGAState *s)
+{
+    const unsigned planes = s->sr[2] & 15;
+    uint8_t *const base = vga_direct.plain && planes && !(planes & (planes - 1)) ? s->vga_ram + __builtin_ctz(planes) : NULL;
+    vga_direct.planes = vga_direct.plain | vga_direct.latched ? mask16[planes] : 0;
+    vga_direct.base = base;
+    vga_direct.planar = base ? (uintptr_t)base - (0xA0000u << 2) : 0;
+}
+static void __attribute__((noinline)) __not_in_flash_func(vga_direct_update)(const VGAState *s)
+{
+    vga_direct_t now = { 0 };
+    const uint8_t mode = s->gr[5];
+    if ((s->gr[6] >> 2 & 3) == 1) {
+        if (s->sr[4] & 8) {
+            const uint32_t bank = s->bank_offset;
+            if ((s->sr[2] & 15) == 15 && bank + 0x10000u <= gfx_near) {
+                now.base = s->vga_ram + bank;
+                now.linear = (uintptr_t)now.base - 0xA0000u;
+            }
+        } else {
+            now.shift = 2;
+            now.near = !(mode & 0x10) && !s->bank_offset && gfx_near == GFX_LO_BYTES;
+        }
+    }
+    if (now.near) {
+        now.plain = vga_plain(s);
+        now.latched = (mode & 3) == 1;
+        now.plane_read = !(mode & 8);
+        now.read_shift = (s->gr[4] & 3) * 8;
+        now.reads = now.plane_read ? (uintptr_t)s->vga_ram - (0xA0000u << 2) : 0;
+        now.latch = (uint32_t *)&s->latch;
+    }
+    vga_direct = now;
+    if (now.near)
+        vga_direct_planes(s);
+}
+/* gfx_near changed */
+void vga_direct_anew(void) { if (vga_lender) vga_direct_update(vga_lender); }
+/* OUT to the sequencer that does no more than change the planes (Mode X: for
+ * each column, mostly)? Then it is done. */
+bool __not_in_flash_func(vga_plane_write)(uint32_t port, uint32_t value, uint32_t size)
+{
+    VGAState *const s = vga_lender;
+    if (!vga_direct.near)
+        return false;
+    if (size == 2u && port == 0x3C4u) {
+        s->sr_index = value & 7u;
+        value >>= 8;
+    } else if (size != 1u || port != 0x3C5u)
+        return false;
+    if (s->sr_index != 2)
+        return false;
+    s->sr[2] = value & 15u;
+    vga_direct_planes(s);
+    return true;
+}
+/* the word of all planes for a byte at A0000h + at */
+#define PLANES_AT(at) ((uint32_t *)(void *)vga_lender->vga_ram + (at))
+#define PLANES_END (VGA_LENT_FROM >> 2)
+uint32_t __not_in_flash_func(vga_planes_run)(uint32_t at, const uint8_t *from, uint32_t value, uint32_t n)
+{
+    const uint32_t to = vga_direct.planes, latch = vga_lender->latch;
+    if (!to || at >= PLANES_END)
+        return 0;
+    if (n > PLANES_END - at)
+        n = PLANES_END - at;
+    uint32_t *w = PLANES_AT(at);
+    for (uint32_t k = 0; k < n; ++k, ++w) {
+        const uint32_t all = vga_direct.latched ? latch : (from ? from[k] : (uint8_t)(value >> (k & 3u) * 8u)) * 0x01010101u;
+        *w = (*w & ~to) | (all & to);
+    }
+    return n;
+}
+uint32_t __not_in_flash_func(vga_planes_move)(uint32_t to, uint32_t from, uint32_t n)
+{
+    const uint32_t planes = vga_direct.planes;
+    if (!planes || !vga_direct.plane_read || to >= PLANES_END || from >= PLANES_END)
+        return 0;
+    if (n > PLANES_END - to)
+        n = PLANES_END - to;
+    if (n > PLANES_END - from)
+        n = PLANES_END - from;
+    uint32_t *w = PLANES_AT(to), latch = 0;
+    const uint32_t *r = PLANES_AT(from);
+    for (uint32_t k = 0; k < n; ++k, ++w) {
+        latch = *r++;
+        const uint32_t all = vga_direct.latched ? latch : (uint8_t)(latch >> vga_direct.read_shift) * 0x01010101u;
+        *w = (*w & ~planes) | (all & planes);
+    }
+    if (n)
+        vga_lender->latch = latch;
+    return n;
+}
+#define VGA_DIRECT_UPDATE(s) vga_direct_update(s)
+#else
+#define VGA_DIRECT_UPDATE(s) do { } while (0)
+#endif
+#define VGA_WIN_CHECK(s) do { VGA_DIRECT_UPDATE(s); if (vga_win_key(s) != vga_win_now) vga_win_update(s); vga_planar_update(s); VGA_LENT_CHECK(s); } while (0)
 
 void __not_in_flash_func(vga_ioport_write)(VGAState *s, uint32_t addr, uint32_t val)
 {
@@ -1647,9 +1759,10 @@ void vbe_write(VGAState *s, uint32_t offset, uint32_t val)
                 uint32_t n = (uint32_t)s->vbe_regs[VBE_DISPI_INDEX_YRES] * s->vbe_line_offset;
                 n = n < (uint32_t)s->vga_ram_size ? n : (uint32_t)s->vga_ram_size;
 #if GFX_SPLIT
-                memset(gfx_buffer, 0, n < GFX_LO_BYTES ? n : GFX_LO_BYTES);
-                if (n > GFX_LO_BYTES)
-                    memset(gfx_hi, 0, n - GFX_LO_BYTES);
+                const uint32_t near = gfx_near;
+                memset(gfx_buffer, 0, n < near ? n : near);
+                if (n > near)
+                    memset(gfx_at(near), 0, n - near);
 #else
                 memset(s->vga_ram, 0, n);
 #endif
@@ -2188,6 +2301,9 @@ VGAState *vga_init(char *vga_ram, int vga_ram_size,
     cpui386_planar.lo_bytes = ~0u;
 #endif
     vga_initmode(s);
+#if TCORE_ENABLE
+    vga_lender = s;
+#endif
     VGA_WIN_CHECK(s);
     return s;
 }

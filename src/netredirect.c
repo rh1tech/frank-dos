@@ -12,6 +12,7 @@
 #include <ctype.h>
 #include "i386.h"
 #include "ff.h"
+#include "hle/hle_mem.h"
 
 //#define DEBUG_2F
 
@@ -391,6 +392,24 @@ void netredirect_set_sda(uint32_t linear) {
     sda_addr = linear;
 }
 
+/* fdos_21h_fast()'s: a file of ours into plain memory. false: not that, or an
+ * error (nothing done, the long way tells) */
+bool netredirect_read(uint32_t sft_addr, uint32_t pos, uint32_t to, uint32_t bytes, uint32_t *got) {
+    if (readw86(sft_addr + offsetof(sftstruct, device_info)) != (uint16_t)(0x8040 | REDIR_DRIVE_LETTER) ||
+        to + bytes > 0xA0000u)
+        return false;
+    const uint16_t file_handle = readw86(sft_addr + offsetof(sftstruct, file_handle));
+    if (file_handle >= MAX_FILES || !open_files[file_handle])
+        return false;
+    FIL *const f = open_files[file_handle];
+    UINT n = 0;
+    if ((f_tell(f) != pos && f_lseek(f, pos) != FR_OK) || f_read(f, hle_ram + to, bytes, &n) != FR_OK)
+        return false;
+    jit_note_write(to, bytes);
+    *got = n;
+    return true;
+}
+
 static bool redirector_handler_impl() {
     char path[256];
     char guest_path[256];
@@ -560,7 +579,11 @@ static bool redirector_handler_impl() {
 
                 const uint32_t dta_addr = ((uint32_t) readw86(sda_addr + 14) << 4) + readw86(sda_addr + 12);
                 UINT total_bytes_read = 0;
-                while(total_bytes_read < bytes_to_read) {
+                /* plain memory: all of it at once */
+                if (dta_addr + bytes_to_read <= 0xA0000u && bytes_to_read) {
+                    f_read(open_files[file_handle], hle_ram + dta_addr, bytes_to_read, &total_bytes_read);
+                    jit_note_write(dta_addr, bytes_to_read);
+                } else while(total_bytes_read < bytes_to_read) {
                     UINT bytes_read_now = 0;
                     UINT chunk_size = bytes_to_read - total_bytes_read > sizeof(transfer_buffer) ? sizeof(transfer_buffer) : bytes_to_read - total_bytes_read;
                     FRESULT res = f_read(open_files[file_handle], transfer_buffer, chunk_size, &bytes_read_now);

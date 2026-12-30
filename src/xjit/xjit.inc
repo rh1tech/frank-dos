@@ -2973,6 +2973,12 @@ static void jit_inval(uword lin, uword len)
 
 void jit_note_write(uint32_t addr, uint32_t len)
 {
+#if TCORE_ENABLE
+	if (tc_on) {
+		tcore_note_write(addr, len);
+		return;
+	}
+#endif
 	xj_note_write(addr, len);
 }
 

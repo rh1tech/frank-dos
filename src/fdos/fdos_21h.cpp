@@ -2568,10 +2568,18 @@ dispatch:                       /* re-entry point for AH=5Dh AL=00h
           }
           if (!far_is_null(get_dpb(drv)))
           {
+            CPU_regs live_saved;
             UWORD saveCX = R_CX;
+
             R_CX = (R_AL == 0) ? 0x0866 : 0x0846;
             R_AL = 0x0d;
+            /* It takes its arguments from the live registers, see AH=44h.
+               (murm386 v1.50) */
+            cpu_save_regs(_cpu, &live_saved);
+            regs_ref.restore_cpu(_cpu);
             rc = DosDevIOctl();
+            regs_ref.save_cpu(_cpu);
+            cpu_restore_regs(_cpu, &live_saved);
             R_CX = saveCX;
             goto short_check;
           }
@@ -2780,6 +2788,99 @@ exit_dispatch:
     idata.prev_user_r(old_prev_user_r);
     CPU_SP = entry_sp;
     --idata.indos();
+    return true;
+}
+
+/*
+ * (frank-dos) LSEEK, and READ from the SD card's drive (netredirect.c) and
+ * from a hard disk's image (filemap.cpp), at the
+ * trap itself: games do thousands of them a second into one open file, and all
+ * of the kernel's way there and back (a coroutine, the entry and exit above,
+ * INT 2Fh) is flash that the XIP cache no longer has: 250 us for each. What a
+ * program can see is as from fdos_21h(): the frame at PSP:2Eh, the SDA's
+ * fields, the SFT. false: nothing done, fdos_21h() is to do it (any error, a
+ * device, a call inside DOS).
+ */
+extern "C" bool netredirect_read(uint32_t sft_addr, uint32_t pos, uint32_t to, uint32_t bytes, uint32_t *got);
+
+extern "C" bool file_map_read(dos_far_ptr x86_sft, uint32_t from, uint32_t to, uint32_t bytes, uint32_t *got);
+
+extern "C" bool fdos_21h_fast(CPU *_cpu)
+{
+    cpu = _cpu;
+    const UWORD ax = CPU_AX;
+    const bool seek = ax >> 8 == 0x42;
+    const dos_data_ref &idata = fdos_idata;
+    if ((seek && (ax & 0xFF) > SEEK_END) || idata.indos() != 0)
+        return false;
+
+    const psp_ref process((seg)(UWORD)idata.cu_psp());
+    const UWORD handle = CPU_BX;
+    const dos_far_ptr files = process.file_table();
+    if (handle >= process.max_files() || far_is_null(files) || far_is_end(files))
+        return false;
+    unsigned index = pload8(((uint32_t)FP_SEG(files) << 4) + FP_OFF(files) + handle);
+    if (index == 0xFF)
+        return false;
+    dos_far_ptr block = fdos_lol.sfthead();
+    for (;; ) {
+        if (far_is_end(block))
+            return false;
+        const fdos_guest::sfttbl_ref table(block);
+        const UWORD count = table.count();
+        if (index < count)
+            break;
+        index -= count;
+        block = table.next();
+    }
+    const dos_far_ptr x86_sft = fdos_guest::sfttbl_ref(block).entry((UWORD)index);
+    const fdos_guest::sft_ref file(x86_sft);
+    const UWORD kind = file.flags();
+    const uint32_t from = file.position();
+    UWORD dx = CPU_DX, result;
+    if (seek) {
+        if (kind & SFT_FDEVICE)
+            return false;
+        uint32_t to = (uint32_t)CPU_CX << 16 | dx;
+        if ((ax & 0xFF) == SEEK_CUR)
+            to += from;
+        else if ((ax & 0xFF) == SEEK_END)
+            to += file.size();
+        file.position(to);
+        dx = (UWORD)(to >> 16);
+        result = (UWORD)to;
+    } else {
+        uint32_t got;
+        const uint32_t to = ((uint32_t)CPU_DS << 4) + dx;
+        if ((kind & SFT_FDEVICE) || (file.mode() & O_WRONLY))
+            return false;
+        if (kind & SFT_FSHARED) {
+            if (!netredirect_read(((uint32_t)FP_SEG(x86_sft) << 4) + FP_OFF(x86_sft), from, to, CPU_CX, &got))
+                return false;
+            pstore32(((uint32_t)DOS_PSP << 4) + X86_INTERNAL_DATA_OFF + offsetof(dos_data, current_filepos), from);
+        } else if (!file_map_read(x86_sft, from, to, CPU_CX, &got))
+            return false;
+        file.position(from + got);
+        result = (UWORD)got;
+    }
+    idata.lp_cur_sft(x86_sft);
+    idata.int21ax() = ax;
+    idata.error_mode() = 0;
+    idata.crit_err_code() = SUCCESS;
+
+    /* the caller's frame (IP, CS, FLAGS), and all its registers under it */
+    const UWORD ss = CPU_SS, sp = CPU_SP;
+    const UWORD ip = pload16(stk_lin(ss, sp, 0)), cs = pload16(stk_lin(ss, sp, 2));
+    const UWORD flags = (UWORD)(pload16(stk_lin(ss, sp, 4)) & ~1u);
+    pstore16(stk_lin(ss, sp, 4), flags);
+    CPU_AX = result;
+    CPU_DX = dx;
+    const UWORD frame = (UWORD)(sp - sizeof(struct int21_guest_iregs));
+    const UWORD image[] = { result, handle, CPU_CX, dx, CPU_SI, CPU_DI, CPU_BP, CPU_DS, CPU_ES, ip, cs, flags };
+    static_assert(sizeof image == sizeof(struct int21_guest_iregs), "");
+    for (unsigned i = 0; i < 12; i++)
+        pstore16(stk_lin(ss, frame, 2 * i), image[i]);
+    process.stack(MK_FP(ss, frame));
     return true;
 }
 

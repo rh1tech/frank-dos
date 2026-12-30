@@ -933,13 +933,13 @@ void iomem_write8(void *iomem, uword addr, u8 val)
 	vga_mem_write(pc->vga, addr - 0xa0000, val);
 }
 
-static u16 iomem_read16(void *iomem, uword addr)
+u16 iomem_read16(void *iomem, uword addr)
 {
 	return iomem_read8(iomem, addr) |
 		((u16) iomem_read8(iomem, addr + 1) << 8);
 }
 
-static void iomem_write16(void *iomem, uword addr, u16 val)
+void iomem_write16(void *iomem, uword addr, u16 val)
 {
 	PC *pc = iomem;
 	// fast path for vga ram
@@ -955,13 +955,13 @@ static void iomem_write16(void *iomem, uword addr, u16 val)
 	vga_mem_write16(pc->vga, addr - 0xa0000, val);
 }
 
-static u32 iomem_read32(void *iomem, uword addr)
+u32 iomem_read32(void *iomem, uword addr)
 {
 	return iomem_read16(iomem, addr) |
 		((u32) iomem_read16(iomem, addr + 2) << 16);
 }
 
-static void iomem_write32(void *iomem, uword addr, u32 val)
+void iomem_write32(void *iomem, uword addr, u32 val)
 {
 	PC *pc = iomem;
 	// fast path for vga ram

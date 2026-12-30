@@ -21,6 +21,7 @@ using fdos_guest::sft_ref;
 using fdos_guest::sfttbl_ref;
 using fdos_guest::guest_bytes_ref;
 
+extern "C" void file_map_want(dos_far_ptr x86_sft);     /* (filemap.cpp) */
 static const lol_ref dosfns_lol(((uint32_t)DOS_PSP << 4) + 0x08F0u);
 static const dos_data_ref dosfns_idata(((uint32_t)DOS_PSP << 4) + X86_INTERNAL_DATA_OFF);
 
@@ -848,6 +849,8 @@ long DosRWSft(int sft_idx, size_t n, dos_far_ptr bp, int mode)
         return rc;
     }
   }
+  if (mode == XFR_READ)
+    file_map_want(x86_sft);
   return rwblock(sft_idx, bp, n, mode);
 }
 

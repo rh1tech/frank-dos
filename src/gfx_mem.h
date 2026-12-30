@@ -24,8 +24,8 @@
 #if GFX_SPLIT
 #define GFX_LO_BYTES (193u << 10)       /* (Wolf3D's third Mode Y page ends at 192.5 KB) */
 #define GFX_HI_BYTES (64u << 10)        /* (the PSRAM part's room; it uses GFX_BYTES - GFX_LO_BYTES of it) */
-/* (PSRAM: 8 MB - the native arena's 256 KB - these 64 KB; main.c checks it) */
-#define GFX_HI_ADDR 0x117B0000u
+/* (the top of the 8 MB of PSRAM; main.c checks it) */
+#define GFX_HI_ADDR 0x117F0000u
 extern uint8_t gfx_buffer[GFX_LO_BYTES];
 #define gfx_hi ((uint8_t *)GFX_HI_ADDR)
 
@@ -38,13 +38,23 @@ extern void (*gfx_reclaim)(void);
 extern void (*gfx_offer)(void);         /* (the translator's: the memory has been free for a while) */
 bool vga_high_free(void);
 
+/* What is in SRAM now: GFX_LO_BYTES of it, or less while the rest is lent to
+ * src/tcore (jit=5), which can't give it back at once when a trace runs there:
+ * until then that part is in PSRAM too, in one piece with gfx_hi, before it */
+#if TCORE_ENABLE
+extern volatile uint32_t gfx_near;
+#else
+#define gfx_near GFX_LO_BYTES
+#endif
+#define GFX_LENT_BYTES (GFX_LO_BYTES - GFX_LEND_FROM)
+
 /* [a, a + n) all in SRAM or all in PSRAM */
-#define GFX_ONE_PIECE(a, n) ((a) >= GFX_LO_BYTES || (a) + (n) <= GFX_LO_BYTES)
+#define GFX_ONE_PIECE(a, n) ((a) >= gfx_near || (a) + (n) <= gfx_near)
 
 /* the byte at offset off (below GFX_BYTES) */
 static inline __attribute__((always_inline)) uint8_t *gfx_at(uint32_t off)
 {
-	return off < GFX_LO_BYTES ? gfx_buffer + off : gfx_hi + (off - GFX_LO_BYTES);
+	return off < gfx_near ? gfx_buffer + off : gfx_hi - GFX_LO_BYTES + off;
 }
 
 /* n bytes from offset off, wrapping at 256 KB: where they are, or a copy
@@ -55,10 +65,10 @@ static inline __attribute__((always_inline)) uint8_t *gfx_at(uint32_t off)
 static inline __attribute__((always_inline)) const uint8_t *gfx_run(uint32_t off, uint32_t n, uint8_t *tmp)
 {
 	off &= GFX_BYTES - 1;
-	if (off + n <= GFX_LO_BYTES)
+	if (off + n <= gfx_near)
 		return gfx_buffer + off;
-	if (off >= GFX_LO_BYTES && off + n <= GFX_BYTES)
-		return gfx_hi + (off - GFX_LO_BYTES);
+	if (off >= gfx_near && off + n <= GFX_BYTES)
+		return gfx_hi - GFX_LO_BYTES + off;
 	for (uint32_t i = 0; i < n; i++)
 		tmp[i] = *gfx_at((off + i) & (GFX_BYTES - 1));
 	return tmp;

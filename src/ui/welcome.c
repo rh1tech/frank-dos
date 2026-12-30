@@ -79,6 +79,7 @@ static const char *core_name(void) {
     switch (config_get_jit()) {
         case 0: return "Classic";
         case 4: return "x86 JIT";
+        case 5: return "Turbo";
         default: return "Fast loops";
     }
 }

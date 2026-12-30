@@ -12,6 +12,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "sdcache.h"
+#include "qmi.h"
+#include "fdos/psram_layout.h"
 #include "wallclock.h"
 #include "pico/stdlib.h"
 #include "pico/multicore.h"
@@ -57,6 +60,9 @@
 #include "bbprofile.h"
 #include "gameport.h"
 #include "ems.h"
+#if TCORE_ENABLE
+#include "tcore/tcore.h"
+#endif
 
 //=============================================================================
 // Version Information
@@ -473,8 +479,10 @@ static void keyboard_key(int is_down, int keycode) {
     console_key(is_down, keycode);
 }
 
+static uint32_t input_polled;           /* when: the CPU's loop and the main loop both come here */
 static void poll_keyboard(void) {
     int is_down, keycode;
+    input_polled = time_us_32();
     frank_input_poll();     /* USB host, PS/2, the pads (frank-sdk) */
 
     while (input_next_key(&is_down, &keycode)) keyboard_key(is_down, keycode);
@@ -559,12 +567,10 @@ static void poll_keyboard(void) {
 
 static void platform_poll(void *opaque) {
     (void)opaque;
-    /* (every 2 ms: a round of the USB host is flash code, and pc_step comes
+    /* (every 4 ms: a round of the USB host is flash code, and pc_step comes
      * by every 4096 instructions: 3% of Heretic's time) */
-    static uint32_t last;
-    if (time_us_32() - last < 2000)
+    if (time_us_32() - input_polled < 4000)
         return;
-    last = time_us_32();
     poll_keyboard();
     // VGA update is handled by Core 1, don't call here to avoid contention
 }
@@ -748,7 +754,7 @@ static bool init_hardware(void) {
     /* clocks, flash timing, PSRAM: frank-sdk's, before main() */
     const size_t detected_psram = frank_psram_size();
 #if GFX_SPLIT
-    /* (the VGA memory's top, PSRAM under the native arena: gfx_mem.h) */
+    /* (the VGA memory's top, at the top of the PSRAM: gfx_mem.h) */
     _Static_assert(GFX_HI_ADDR == PSRAM_BASE_ADDR + (8u << 20) - FDOS_ARENA_BYTES - GFX_HI_BYTES,
                    "gfx_mem.h: GFX_HI_ADDR");
     _Static_assert(GFX_PSRAM_BYTES == GFX_HI_BYTES, "jit16.h: GFX_PSRAM_BYTES");
@@ -783,6 +789,10 @@ static bool init_hardware(void) {
         }
         frankdos_overrides();
     }
+
+    /* (while core 0 is alone; not with jit=4: qmi.c) */
+    if (config_get_jit() != 4 && !qmi_flash_short())
+        printf("flash: a command for each read\n");
 
     // Video on core 1 (its line interrupt there), then sound on core 0
     {   /* the heap grown to its end in one go, while core 0 alone allocates */
@@ -850,7 +860,7 @@ static bool init_emulator(void) {
 #if EXEC1_OVERLAY
     /* the CPU in SRAM: the classic interpreter, the fast loops or the x86 JIT (frankdos.ini jit=0/2/4) */
     cpui386_select_core(config_get_jit());
-    DBG_PRINT("CPU: %s\n", config_get_jit() == 4 ? "x86 JIT" : config_get_jit() == 2 ? "fast loops" : "classic interpreter");
+    DBG_PRINT("CPU: %s\n", config_get_jit() == 5 ? "Turbo" : config_get_jit() == 4 ? "x86 JIT" : config_get_jit() == 2 ? "fast loops" : "classic interpreter");
 #endif
     /* the disk images are INT 13h's (hle/int13.c), not an emulated controller's;
      * boot=sd (frankdos.ini): no hard disk image, the SD card is C: */
@@ -866,14 +876,14 @@ static bool init_emulator(void) {
     for (int i = 0; i < 4; i++)
         config.ata[i] = NULL;
     config.fdd[0] = config.fdd[1] = NULL;
-    /* the top of PSRAM is the native arena (fdos/dosrt.h), not the guest's */
+    /* (the native arena is behind the VGA window: fdos/dosrt.h) */
     if (config.mem_size != 8l << 20) {
         printf("ERROR: the native DOS needs 8 MB of PSRAM (have %ld KB)\n", config.mem_size / 1024);
         return false;
     }
     config.mem_size -= FDOS_ARENA_BYTES;
 #if GFX_SPLIT
-    config.mem_size -= GFX_HI_BYTES;        /* (the VGA memory's top, under the arena: gfx_mem.h) */
+    config.mem_size -= GFX_HI_BYTES;        /* (the VGA memory's top: gfx_mem.h) */
 #endif
 #if XJIT_ENABLE && EXEC1_OVERLAY
     /* (jit=4 with frk=KB: the .FRK sidecars' store under the block table, src/frk.h) */
@@ -883,6 +893,21 @@ static bool init_emulator(void) {
     const uint32_t xj_bytes = frk_bytes ? XJ_PSRAM_BYTES(XJ_FAR_FOR(frk_bytes)) : XJ_PSRAM_SMALL;
     if (config_get_jit() == 4)
         config.mem_size -= xj_bytes + frk_bytes + l2_bytes;
+#endif
+#if TCORE_ENABLE
+    /* (jit=5: its traces' tables under the VGA memory's top) */
+    if (config_get_jit() == 5) {
+        const uint32_t top = (uint32_t)config.mem_size;
+        config.mem_size -= TCORE_PSRAM + 1024;      /* (+ the native spans' table) */
+        tcore_memory((uint8_t *)PSRAM_BASE_ADDR + top - TCORE_PSRAM);
+        /* the native applications' stacks there too, so that the guest has all
+         * that is below (64 KB free over them: fdos_port.h's FDOS_TOP_GUARD) */
+        _Static_assert(TCORE_PSRAM >= (64u << 10) + ARM_ELF_NATIVE_STACK_ARENA_SIZE, "");
+        fdos_spans_at = (uint32_t)config.mem_size;
+        fdos_stacks_top = top - (64u << 10);
+        fdos_stacks_enter = tcore_stacks_enter;
+        fdos_stacks_leave = tcore_stacks_leave;
+    }
 #endif
     pc = pc_new(vga_redraw, platform_poll, NULL, NULL, &config);
 #if XJIT_ENABLE && EXEC1_OVERLAY
@@ -903,6 +928,10 @@ static bool init_emulator(void) {
     }
 #endif
     dosrt_psram_init();
+    /* (above the HMA, below what XMS never gives out: fdos_2fh.c's native_pool_size()) */
+    sdcache_area((uint8_t *)PSRAM_BASE_ADDR + FDOS_XMS_EMB_BASE_PHYS,
+                 (uint8_t *)PSRAM_BASE_ADDR + config.mem_size -
+                 (fdos_stacks_top ? 0 : (64u << 10) + ARM_ELF_NATIVE_STACK_ARENA_SIZE));
     if (!pc) {
         printf("ERROR: Failed to create PC instance\n");
         return false;
@@ -994,8 +1023,8 @@ static void console_cmd(char *line) {
         printf("eject %c: saved\n", 'A' + drive);
     }
     else if (sscanf(line, "jit %d", &(int){0}) == 1) {   /* the CPU core, saved: at the next boot */
-        const int on = atoi(line + 4);     /* 0 the classic interpreter, 2 the fast loops, 4 the x86 JIT */
-        config_set_jit(on == 0 || on == 4 ? on : 2);
+        const int on = atoi(line + 4);     /* (config_save.h) */
+        config_set_jit(JIT_KNOWN(on) ? on : JIT_DEFAULT);
         printf("jit=%d %s\n", config_get_jit(), config_save_all() ? "saved (next boot)" : "not saved");
     }
     else if (sscanf(line, "frkkb %d", &(int){0}) == 1) { /* frk=KB, saved with the other settings: at the next boot */
@@ -1213,6 +1242,26 @@ static void console_cmd(char *line) {
         printf("ps: not in this build (-DPC_SAMPLE=ON)\n");
 #endif
     }
+#if TCORE_ENABLE
+    else if (!strcmp(line, "tc")) {                  /* jit=5: the traces, the stack */
+        if (config_get_jit() == 5)
+            tcore_report();
+        else
+            printf("tc: jit=%d\n", config_get_jit());
+    }
+#endif
+#if PC_SAMPLE
+    else if (!strncmp(line, "ts", 2)) {              /* by trace: "ts", "ts EIP" */
+        extern void ts_report(const char *arg);
+        ts_report(line[2] ? line + 3 : "");
+    }
+#endif
+    else if (!strcmp(line, "pd")) {                  /* (PC_SAMPLE builds) what data the core waited for */
+#if PC_SAMPLE
+        extern void pd_report(int top);
+        pd_report(400);
+#endif
+    }
     else if (!strcmp(line, "gps")) {                 /* the guest's hottest code (PC_SAMPLE builds, jit=0) */
 #if PC_SAMPLE
         ps_greport(40);
@@ -1282,6 +1331,8 @@ static void console_cmd(char *line) {
                    (unsigned long)(us * mhz / n), (unsigned long)(us * mhz * 100u / n % 100), (unsigned long)acc);
         }
     }
+    else if (!strncmp(line, "qmi", 3))
+        qmi_report(line[3] ? line + 4 : "");
     else if (!strcmp(line, "cds")) {             /* the kernel's drives */
         extern void fdos_dump_cds(void);
         fdos_dump_cds();
@@ -1303,6 +1354,8 @@ static void console_cmd(char *line) {
     }
     else if (!strcmp(line, "clock"))              /* the date and time (wallclock.c) */
         wallclock_report();
+    else if (!strcmp(line, "sdc"))                /* the sector cache (sdcache.c) */
+        sdcache_report();
     else if (!strcmp(line, "mem")) {           /* the SRAM heap's room (platform_rp2350.c) */
         extern void heap_report(void);
         heap_report();
@@ -1614,7 +1667,8 @@ int main(void) {
         static uint32_t last_poll;
         if (time_us_32() - last_poll >= 5000) {
             last_poll = time_us_32();
-            poll_keyboard();
+            if (last_poll - input_polled >= 4000)
+                poll_keyboard();
             console_poll();
 #if GFX_SPLIT
             /* (mode 13h for 100 ms, not on its way to Mode X: the rest of
@@ -1626,7 +1680,7 @@ int main(void) {
             else if (gfx_reclaim) {
                 extern uint8_t frk_lend_on;
                 static uint8_t lent_for;
-                if (frk_lend_on == 2 && ++lent_for % 40 == 0)
+                if (config_get_jit() == 4 && frk_lend_on == 2 && ++lent_for % 40 == 0)
                     gfx_reclaim();      /* (~C frklend 2~: a test) */
             }
 #endif

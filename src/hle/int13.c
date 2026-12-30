@@ -23,6 +23,8 @@
 #include "bulk_bounce.h"
 #include "fdos/dosrt.h"
 
+extern uint32_t fdos_disk_gen;  /* goes on with every change of a disk */
+
 typedef struct {
 	FIL f;
 	bool open;
@@ -250,6 +252,7 @@ static void close_disk(disk_t *d)
  * change line tells DOS), a fixed disk at the next start (config.ini) */
 bool int13_change_image(int i, const char *name)
 {
+	fdos_disk_gen++;
 	if (i < 0 || i > 3)
 		return false;
 	if (name && !name[0])
@@ -327,6 +330,20 @@ static disk_t *drive(uint8_t dl)
 static int xfer_read(disk_t *d, uint32_t lba, int count, uint32_t dst)
 {
 	int done = 0;
+	if (lba >= d->sectors)
+		return 0;
+	if ((uint32_t)count > d->sectors - lba)
+		count = (int)(d->sectors - lba);
+	/* plain memory: all of it at once */
+	const uint32_t n = (uint32_t)count * 512u;
+	if (!d->rom && count > 0 && dst < hle_ram_size && n <= hle_ram_size - dst &&
+	    (dst + n <= 0xA0000u || dst >= 0x100000u)) {
+		UINT got = 0;
+		if (f_lseek(&d->f, (FSIZE_t)lba * 512) == FR_OK)
+			f_read(&d->f, hle_ram + dst, n, &got);
+		jit_note_write(dst, n);
+		return (int)(got / 512);
+	}
 	while (done < count) {
 		if (lba + done >= d->sectors || !read_lba(d, lba + done, guest_bulk_buf))
 			break;
@@ -336,10 +353,41 @@ static int xfer_read(disk_t *d, uint32_t lba, int count, uint32_t dst)
 	return done;
 }
 
+/* (fdos/filemap.cpp) bytes of C:'s or D:'s image to plain memory */
+bool int13_read_bytes(int disk, uint64_t from, uint32_t to, uint32_t bytes)
+{
+	disk_t *d = &hd[disk];
+	UINT got = 0;
+	if (!d->open || d->rom)
+		return false;
+	if (f_tell(&d->f) != from && f_lseek(&d->f, (FSIZE_t)from) != FR_OK)
+		return false;
+	const FRESULT r = f_read(&d->f, hle_ram + to, bytes, &got);
+	jit_note_write(to, bytes);
+	return r == FR_OK && got == bytes;
+}
+
 /* count sectors from linear src into the image at lba; returns those done */
 static int xfer_write(disk_t *d, uint32_t lba, int count, uint32_t src)
 {
+	fdos_disk_gen++;                    /* (filemap.cpp) */
 	int done = 0;
+	if (lba >= d->sectors)
+		return 0;
+	if ((uint32_t)count > d->sectors - lba)
+		count = (int)(d->sectors - lba);
+	const uint32_t n = (uint32_t)count * 512u;
+	if (count > 0 && src < hle_ram_size && n <= hle_ram_size - src &&
+	    (src + n <= 0xA0000u || src >= 0x100000u)) {
+		UINT put = 0;
+		if (f_lseek(&d->f, (FSIZE_t)lba * 512) == FR_OK)
+			f_write(&d->f, hle_ram + src, n, &put);
+		if (put) {
+			d->dirty = true;
+			last_write_ms = to_ms_since_boot(get_absolute_time());
+		}
+		return (int)(put / 512);
+	}
 	while (done < count) {
 		if (lba + done >= d->sectors)
 			break;

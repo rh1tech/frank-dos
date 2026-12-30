@@ -9,6 +9,8 @@
 extern "C" void (*const fdos_native_drivers[])(dos_far_ptr);   /* kernel.c */
 #endif
 
+extern "C" uint32_t fdos_disk_gen;      /* filemap.cpp: goes on with every change of a disk */
+
 namespace fdos_guest {
 
 template <typename T>
@@ -979,7 +981,10 @@ public:
     __attribute__((always_inline)) BYTE unit() const { return scalar_load<BYTE>(offsetof(buffer, b_unit)); }
     __attribute__((always_inline)) void unit(BYTE v) const { scalar_store<BYTE>(offsetof(buffer, b_unit), v); }
     __attribute__((always_inline)) BYTE flag() const { return scalar_load<BYTE>(offsetof(buffer, b_flag)); }
-    __attribute__((always_inline)) void flag(BYTE v) const { scalar_store<BYTE>(offsetof(buffer, b_flag), v); }
+    __attribute__((always_inline)) void flag(BYTE v) const {
+        if (v & BFR_DIRTY) fdos_disk_gen++;     /* (filemap.cpp) */
+        scalar_store<BYTE>(offsetof(buffer, b_flag), v);
+    }
     __attribute__((always_inline)) ULONG blkno() const { return scalar_load<ULONG>(offsetof(buffer, b_blkno)); }
     __attribute__((always_inline)) void blkno(ULONG v) const { scalar_store<ULONG>(offsetof(buffer, b_blkno), v); }
     __attribute__((always_inline)) UBYTE copies() const { return scalar_load<UBYTE>(offsetof(buffer, b_copies)); }

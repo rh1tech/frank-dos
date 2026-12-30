@@ -8,6 +8,7 @@
  */
 #include "pico/time.h"
 #include "hle/hle.h"
+#include "sdcache.h"
 
 #define T_TICKS     BDA(0x6C)
 #define T_MIDNIGHT  BDA(0x70)
@@ -64,6 +65,8 @@ static void block_move(CPUI386 *cpu)
 	uint32_t dst = g_rd16(gdt + 0x1A) | (uint32_t)g_rd8(gdt + 0x1C) << 16 | (uint32_t)g_rd8(gdt + 0x1F) << 24;
 	uint32_t n = (uint32_t)CX * 2;
 	uint8_t buf[256];
+	if (dst < hle_ram_size)
+		sdcache_taken(hle_ram + dst, n);
 	while (n) {
 		uint32_t k = n < sizeof buf ? n : sizeof buf;
 		g_read(buf, src, k);

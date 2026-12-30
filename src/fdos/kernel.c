@@ -2573,7 +2573,9 @@ STATIC void init_kernel(CPU* cpu)
     InitPrinters();
     InitSerialPorts();
 
-    init_PSPSet(cpu, DOS_PSP);
+    /* INT 21h notes the stack of its caller at 2Eh in the current PSP: without
+     * one that is the vector of IRQ3 and IRQ4 (murm386 v1.50) */
+    pstore16(((uint32_t)DOS_PSP << 4) + X86_INTERNAL_DATA_OFF + offsetof(struct dos_data, cu_psp), DOS_PSP);
     set_DTA(MK_FP(DOS_PSP, 0x80));
     PSPInit();
 
@@ -2890,6 +2892,10 @@ void kernel(CPU* _cpu) {
     /* Non-portable message kludge alert!   */
     printf("KERNEL: Boot drive = %c\n", 'A' + pload8(KERNEL_LOL_LINEAR + offsetof(struct lol, BootDrive)) - 1);
 #endif
+
+    /* From here on programs run, and any of them may hook INT 13h, also when
+       CONFIG.SYS loaded no driver. (murm386 v1.50) */
+    fdos_disk_enable_guest_int13();
 
     dpb_watch_check_chain("kernel-before-DoInstall");
     DoInstall();

@@ -152,6 +152,11 @@ void dosrt_psram_init(void)
 	       (unsigned)(__fdos_bss_end__ - __fdos_bss_start__), (void *)__fdos_data_start__);
 }
 
+/* (psram_layout.h) */
+uint32_t fdos_stacks_top, fdos_spans_at;
+bool (*fdos_stacks_enter)(void);
+void (*fdos_stacks_leave)(void);
+
 /* a native application is about to run on its own stack, from the innermost
  * coroutine: its arena SP is about here (this frame is below the caller's) */
 void *dosrt_native_stack_enter(void)
@@ -175,16 +180,26 @@ void dosrt_native_stack_leave(void *old)
 		ctx[depth - 1].arena_sp = old;
 }
 
+#define STACK_FILL 0x5A
 /* ---- the main loop's side ------------------------------------------------------ */
 void dosrt_init(CPU *cpu)
 {
 	g_cpu = cpu;
 	if (!main_co)
 		main_co = coro_self_main();
-	/* the top of the 8 MB PSRAM, whatever the guest's RAM below (the JIT's
-	 * store may sit between them, jit16.h) */
+#ifdef FRANK_HOST
+	/* the top of the 8 MB, whatever the guest's RAM below (the JIT's store
+	 * may sit between them, jit16.h) */
 	arena_hi = hle_ram + (8u << 20);
-	arena_lo = arena_hi - (FDOS_ARENA_BYTES - FDOS_DATA_BYTES);
+	arena_lo = arena_hi - (FDOS_ARENA_BYTES - (64u << 10));
+#else
+	arena_hi = hle_ram + FDOS_ARENA_END;
+	arena_lo = (uint8_t *)(((uintptr_t)__fdos_bss_end__ + 15u) & ~(uintptr_t)15u);
+	if ((uint8_t *)__fdos_data_start__ != hle_ram + FDOS_ARENA_AT)
+		printf("ERROR: the kernel's data is linked elsewhere (PSRAM_FDOS)\n");
+	if (!depth)
+		memset(arena_lo, STACK_FILL, (size_t)(arena_hi - arena_lo));    /* (~C regs~: how deep) */
+#endif
 	depth = 0;
 	cpu->native_done = false;
 }
@@ -201,6 +216,13 @@ static uint32_t dosrt_nint[256] __attribute__((section(".psram_bss"))), dosrt_na
 
 void dosrt_report(void)
 {
+#ifndef FRANK_HOST
+	const uint8_t *low = arena_lo;
+	while (low && low < arena_hi && *low == STACK_FILL)
+		low++;
+	printf("dosrt stacks: %lu of %lu KB never used\n", (unsigned long)(low - arena_lo) / 1024,
+	       (unsigned long)(arena_hi - arena_lo) / 1024);
+#endif
 	printf("dosrt ints:");
 	for (int i = 0; i < 256; i++)
 		if (dosrt_nint[i])
@@ -234,6 +256,8 @@ void dosrt_after_batch(void)
 		run_top();
 }
 
+bool fdos_21h_fast(CPU *cpu);           /* (fdos_21h.cpp: seeks, and reads from H:) */
+
 /* a trap at a DOS entry stub (rom.asm, F000:D000 + 8n): INT n */
 bool dosrt_int(CPU *cpu, uint8_t n)
 {
@@ -256,6 +280,10 @@ bool dosrt_int(CPU *cpu, uint8_t n)
 				printf(t[i] >= 32 && t[i] < 127 ? "%c" : "\\x%02x", t[i]);
 			printf("\"\n");
 		}
+	}
+	if (n == 0x21 && (CPU_AH == 0x42 || CPU_AH == 0x3F) && fdos_21h_fast(cpu)) {
+		cpu->next_ip = (uint16_t)(cpu->ip + 4);
+		return true;
 	}
 	if (!ctx_push(h, 0)) {
 		cpu->next_ip = (uint16_t)(cpu->ip + 4);
@@ -396,6 +424,27 @@ void bios_intcall(CPU *cpu, uint8_t intnum, const char *owner)
 	 * drive) sees the kernel's calls too, as it sees an INT instruction's */
 	if (intnum == 0x2F && cpu->int2f_handler && cpu->int2f_handler(cpu, cpu->int2f_opaque)) {
 		fold_flags();
+		return;
+	}
+	/* the ROM's own video, disk and clock: no way through the guest needed
+	 * (INT 16h does: who polls it waits for the guest's IRQ 1) */
+	if (intnum == 0x10 || intnum == 0x13 || intnum == 0x1A) {
+		bool bios_10h(CPU *cpu), bios_13h(CPU *cpu), bios_1Ah(CPU *cpu);
+		if (fdos_vector_is_native(intnum)) {
+			(intnum == 0x10 ? bios_10h : intnum == 0x13 ? bios_13h : bios_1Ah)(cpu);
+			return;
+		}
+	}
+	/* SHARE's and the redirector's questions, which nobody else answers */
+	if (intnum == 0x2F && (CPU_AH == 0x10 || CPU_AH == 0x11) && fdos_vector_is_native(0x2F)) {
+		const uint16_t sp = CPU_SP;
+		const uint32_t at = ((uint32_t)CPU_SS << 4) + (uint16_t)(sp - 2u);  /* (the IRET's FLAGS) */
+		g_wr16(at, (uint16_t)cpu_getflags(cpu));
+		CPU_SP = (uint16_t)(sp - 6u);
+		fdos_2fh(cpu);
+		const uint16_t f = g_rd16(at);
+		CPU_SP = sp;
+		cpu_setflags(cpu, f, (uint16_t)~f);
 		return;
 	}
 	uint16_t cs = CPU_CS, ip = CPU_IP;

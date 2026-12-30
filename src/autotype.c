@@ -49,6 +49,7 @@ static int ascii_to_key(char c) {
     case '_':  return SHIFTED | K_MINUS;
     case '&':  return SHIFTED | 8;
     case '=':  return 13;
+    case '+':  return SHIFTED | 13;             /* Quake's +commands */
     case ',':  return 51;
     case 0x1b: return K_ESC;
     /* Arrow keys, for driving in-game menus. Deliberately punctuation no

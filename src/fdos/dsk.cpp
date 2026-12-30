@@ -104,13 +104,12 @@ STATIC void fdos_bios_13h(CPU *cpu, const char *owner)
    * hooked.  Do not force the normal native BIOS path through bios_intcall()
    * merely because that point in boot has been reached: nested guest calls
    * add callback state and are unnecessary while IVT[13h] still points at
-   * the native canonical F000:E3FE entry.  Honor a real guest hook when the vector
+   * the ROM's own entry.  Honor a real guest hook when the vector
    * actually changes.
    */
-  const UWORD int13_ip = getmem16(0, 0x13u * 4u);
-  const UWORD int13_cs = getmem16(0, 0x13u * 4u + 2u);
-  const BOOL guest_hooked = disk_guest_int13 &&
-                            (int13_cs != 0xF000u || int13_ip != 0xE3FEu);
+  /* (frank-dos: our ROM's entry is not at E3FEh, and compared to that every
+   * sector went through the guest) */
+  const BOOL guest_hooked = disk_guest_int13 && !fdos_vector_is_native(0x13);
 
   if (guest_hooked)
   {
