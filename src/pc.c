@@ -1051,7 +1051,20 @@ PC *pc_new(SimpleFBDrawFunc *redraw, void (*poll)(void *), void *redraw_data,
 	PC *pc = malloc(sizeof(PC));
     char *mem = (char *)FRANK_PSRAM_BASE;
 	CPU_CB *cb = NULL;
+#ifdef FRANK_HOST
 	memset(mem, 0, conf->mem_size);
+#else
+	{	/* all but the firmware's own in there, behind the guest's VGA window:
+		 * the console's commands, the card's file system (.cold_bss) */
+		extern char __cold_bss_start__[], __cold_bss_end__[];
+		char *const all = (char *)mem, *const end = all + conf->mem_size;
+		char *lo = __cold_bss_start__, *hi = __cold_bss_end__;
+		if (lo < all || hi > end)
+			lo = hi = end;
+		memset(all, 0, (size_t)(lo - all));
+		memset(hi, 0, (size_t)(end - hi));
+	}
+#endif
 #ifdef BUILD_ESP32
 	extern char *pcram;
 	extern long pcram_len;

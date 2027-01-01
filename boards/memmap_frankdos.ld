@@ -39,7 +39,7 @@ MEMORY
     /* frank-dos: the native arena in the PSRAM behind the guest's VGA window,
      * A0000h-BFFFFh, which no guest access gets to (fdos/dosrt.h): the FreeDOS
      * kernel's data, then its coroutine stacks */
-    PSRAM_FDOS(rwx) : ORIGIN = 0x110A0000, LENGTH = 104k
+    PSRAM_FDOS(rwx) : ORIGIN = 0x110A0000, LENGTH = 118k
     PSRAM(rwx) : ORIGIN = 0x11000000, LENGTH = 8192k
 }
 
@@ -224,6 +224,24 @@ SECTIONS
         *(.psram_bss*)
         . = ALIGN(4);
         __fdos_bss_end__ = .;
+    } > PSRAM_FDOS
+    /* what is seldom used and may be slow: files, the console, the welcome. Its
+     * SRAM is for the guest (tcore_spare()). main() clears it before anything
+     * else, as the config is read long before dosrt_psram_init(). */
+    .cold_bss (NOLOAD) : {
+        . = ALIGN(8);
+        __cold_bss_start__ = .;
+        *int13.c.o(.bss.hd .bss.fd)
+        *welcome.c.o(.bss.table)
+        *console.c.o(.bss.line .bss.buf.* .bss.cmds)
+        *frank_storage.c.o(.bss.fs .bss.xfer_f .bss.xfer_buf)
+        *ff.c.o(.bss.DirBuf .bss.LfnBuf)
+        *disk.c.o(.bss.sectorbuffer)
+        *autotype.c.o(.bss.queue)
+        *netredirect.c.o(.bss.transfer_buffer .bss.find_fileinfo.* .bss.new_path.* .bss.current_remote_dir)
+        *main.c.o(.bss.util_fil .bss.fno.* .bss.path.* .bss.l.* .bss.buf.*)
+        . = ALIGN(8);
+        __cold_bss_end__ = .;
     } > PSRAM_FDOS
 
     /* frank-sdk's PSRAM sections, empty (its psram.c copies and zeroes them) */

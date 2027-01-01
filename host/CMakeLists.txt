@@ -70,7 +70,7 @@ endif()
 set(FDOS_DIR ${TOP}/src/fdos)
 set(FDOS_SOURCES
     boot.c intr.c initclk.c initdisk.c dyninit.c config.cpp memmgr.cpp inithma.c dsk.cpp dosfns.cpp
-    fcbfns.c lfnapi.c lfn_guest_proxy.cpp fatfs.cpp fattab.cpp fatdir.cpp blockio.cpp chario.c kernel.c
+    fcbfns.c lfnapi.c lfn_guest_proxy.cpp fatfs.cpp fattab.cpp fatdir.cpp blockio.cpp filemap.cpp chario.c kernel.c
     native_devices.cpp kernel_guest_proxy.cpp mcb_proxy.cpp task.c fcom/fcom.c fcom/fcom_guest.cpp
     nls.c ioctl.c ioctl_guest_proxy.cpp fdos_21h.cpp fdos_2528.c fdos_29h.c fdos_2fh.c dosrt.c dosdbg.c sddrive.c)
 list(TRANSFORM FDOS_SOURCES PREPEND ${FDOS_DIR}/)

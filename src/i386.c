@@ -5737,22 +5737,22 @@ CPUI386 *cpui386_new(int gen, char *phys_mem, long phys_mem_size, CPU_CB **cb)
 	{
 		extern void *pcmalloc(long size);
 		size_t tlb_bytes = sizeof(struct tlb_entry) * tlb_size;
-#if TCORE_ENABLE
-		/* (jit=5 has no use for it: its 14 KB of SRAM are for the traces, and
-		 * what still clears it has one in PSRAM) */
-		static struct tlb_entry aside[tlb_size] __attribute__((section(".psram_bss")));
-		if (tc_on) {
-			void *sram = malloc(tlb_bytes);
-			if (sram)
-				tcore_spare(sram, tlb_bytes);
-			cpu->tlb.tab = aside;
-		} else
-#endif
 		cpu->tlb.tab = malloc(tlb_bytes);
 		if (!cpu->tlb.tab)
 			cpu->tlb.tab = pcmalloc(tlb_bytes);
 	}
 #else
+#if TCORE_ENABLE && !defined(FRANK_HOST)
+	/* (jit=5 has no use for it: its 14 KB of SRAM are for the traces, and
+	 * what still clears it has one in PSRAM) */
+	static struct tlb_entry aside[tlb_size] __attribute__((section(".psram_bss")));
+	if (tc_on) {
+		void *sram = malloc(sizeof(aside));
+		if (sram)
+			tcore_spare(sram, sizeof(aside));
+		cpu->tlb.tab = aside;
+	} else
+#endif
 	cpu->tlb.tab = cpu_port_fast_malloc(sizeof(struct tlb_entry) * tlb_size);
 #endif
 	vga_win_tlb = cpu->tlb.tab;

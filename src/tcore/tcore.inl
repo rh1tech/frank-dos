@@ -239,7 +239,7 @@ unsigned long tcore_retired(void) { return retired; }
 
 /* Up to TC_SLICE_US of the guest */
 #ifndef TC_SLICE_US
-#define TC_SLICE_US 400u
+#define TC_SLICE_US 2000u       /* (the PIT has its own service, every 22 us; an IRQ ends a slice) */
 #endif
 #ifndef TC_SLICE_INSNS
 #define TC_SLICE_INSNS 65536u
@@ -264,15 +264,15 @@ void __not_in_flash_func(tcore_step)(CPUI386 *o)
         deliver_fault();
     } else {
         uint32_t left = TC_SLICE_INSNS;
-        static uint32_t span = 1024u;           /* instructions for some 200 us */
+        static uint32_t span = 1024u;           /* instructions for some 400 us */
         while (left) {
             const unsigned long r0 = retired;
             const uint32_t t = timer_hw->timerawl, chunk = left < span ? left : span;
             run_guest(chunk);
             const uint32_t ran = (uint32_t)(retired - r0), now = timer_hw->timerawl;
             if (chunk == span) {
-                if (now - t < 125u && ran >= chunk) { if (span < 32768u) span *= 2u; }
-                else if (now - t > 250u) span = span > 2048u ? span / 2u : 1024u;
+                if (now - t < 500u && ran >= chunk) { if (span < 32768u) span *= 2u; }
+                else if (now - t > 1000u) span = span > 2048u ? span / 2u : 1024u;
             }
             left = ran >= left ? 0 : left - ran;
             if (cpu->native_done || halted || !ran || now - t0 >= TC_SLICE_US) break;
@@ -385,6 +385,12 @@ void tcore_past_report(void)
     printf("%lu ms, begun %lu, touched %lu, spoilt %lu, moved %lu; traps %s\n",
            (past_stats.us + (past_count ? timer_hw->timerawl - past_stats.since : 0u)) / 1000u,
            past_stats.begun, past_stats.touched, past_stats.spoilt, past_stats.moved, f32p_traps ? "on" : "off");
+    if (near_run.hi) printf("in SRAM: %06lx-%06lx at %08lx, %s; ", near_run.lo, near_run.hi, (uint32_t)(uintptr_t)fast_memory + near_run.lo + near_run.by, near_on ? "there" : "not now");
+    printf("in SRAM: begun %lu, left %lu, touched within a trace %lu\n", near_stats.begun, near_stats.left, near_stats.inside);
+    printf("watched for choices: %lu ms, %lu instructions/ms; for looks: %lu ms, %lu instructions/ms\n", near_stats.us[0] / 1000u, near_stats.insns[0] / (near_stats.us[0] / 1000u + 1u),
+           near_stats.us[1] / 1000u, near_stats.insns[1] / (near_stats.us[1] / 1000u + 1u));
+    for (unsigned k = near_pasts > NEAR_PASTS ? near_pasts - NEAR_PASTS : 0u; k < near_pasts; ++k)
+        printf("  at %lu s: %x-%x, worth %ld (that of now %ld); %u ms, %u traces\n", near_past[k % NEAR_PASTS].at / 977u, near_past[k % NEAR_PASTS].lo, near_past[k % NEAR_PASTS].hi, near_past[k % NEAR_PASTS].worth, near_past[k % NEAR_PASTS].was, near_past[k % NEAR_PASTS].ms, near_past[k % NEAR_PASTS].made);
     for (unsigned k = 0; k < PAST_NOTES && k < past_stats.touched; ++k)
         printf("  touched %08lx by %08lx (lr %08lx)\n", past_stats.note[k].host, past_stats.note[k].pc, past_stats.note[k].lr);
 #endif

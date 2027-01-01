@@ -260,7 +260,7 @@ static void room_offer(void)
     bus_ctrl_hw->priority |= BUSCTRL_BUS_PRIORITY_PROC0_BITS;
     gfx_reclaim = room_reclaim;
     uint32_t size = GFX_LENT_BYTES;
-    const uint32_t code = (uint32_t)(__stop_lent_text - __start_lent_text);
+    const uint32_t code = ((uint32_t)(__stop_lent_text - __start_lent_text) + 7u) & ~7u;      /* (constants are read relative to a PC that is a multiple of 4) */
     if (fast32_loaded && fast32_paged && size >= LENT_LEAST + code && lend_code(gfx_buffer + GFX_LEND_FROM + size - code, code))
         size -= code;
     room_other(gfx_buffer + GFX_LEND_FROM, size);
@@ -320,11 +320,12 @@ void xlat_paging(void)
 }
 static void report(const char *name, const jit16_stats_t *s)
 {
-    printf("%s: %lu traces (%lu now), %lu instructions, %lu bytes; %lu tried, %lu killed, %lu evicted, %lu flushes, %lu compactions, %lu cold\n",
-           name, s->traces, s->live, s->insns, s->bytes, s->attempts, s->killed, s->evicted, s->flushes, s->compactions, s->cold);
+    printf("%s: %lu traces (%lu now), %lu instructions, %lu bytes; %lu tried, %lu killed, %lu evicted, %lu flushes, %lu compactions, %lu cold, %lu from the shelf\n",
+           name, s->traces, s->live, s->insns, s->bytes, s->attempts, s->killed, s->evicted, s->flushes, s->compactions, s->cold, s->shelved);
 }
 extern uint32_t tc_slices;
 void tcore_past_report(void);           /* tcore.inl */
+void jit32_room_report(void);
 void tcore_report(void)
 {
     static uint32_t r_at, r_us;
@@ -336,6 +337,7 @@ void tcore_report(void)
     xip_ctrl_hw->ctr_hit = xip_ctrl_hw->ctr_acc = 0;
     report("fast16", &jit16_stats);
     report("fast32", &jit32_stats);
+    if (fast32_loaded && !fast32_16) jit32_room_report();
     printf("display memory %s%s\n", room_lent ? "lent" : "not lent", lent_code ? ", with code" : "");
     tcore_past_report();
     printf("fast32 %s%s, stack free %lu, least %lu, slices %lu, instructions %lu\n",

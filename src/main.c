@@ -480,6 +480,7 @@ static void keyboard_key(int is_down, int keycode) {
 }
 
 static uint32_t input_polled;           /* when: the CPU's loop and the main loop both come here */
+#define INPUT_POLL_US 8000
 static void poll_keyboard(void) {
     int is_down, keycode;
     input_polled = time_us_32();
@@ -567,9 +568,9 @@ static void poll_keyboard(void) {
 
 static void platform_poll(void *opaque) {
     (void)opaque;
-    /* (every 4 ms: a round of the USB host is flash code, and pc_step comes
+    /* (every 8 ms, as often as a USB keyboard tells: a round of the USB host is flash code, and pc_step comes
      * by every 4096 instructions: 3% of Heretic's time) */
-    if (time_us_32() - input_polled < 4000)
+    if (time_us_32() - input_polled < INPUT_POLL_US)
         return;
     poll_keyboard();
     // VGA update is handled by Core 1, don't call here to avoid contention
@@ -1519,13 +1520,20 @@ static void __not_in_flash_func(core1_entry)(void) {
         adlib_core1_poll(pc->adlib);    /* between FIFO refills: 16 samples a call */
 #endif
         if (quiet_want) core1_quiet();
-        sleep_us(1);
+        /* (sleep_us() is in flash: 88000 fetches a millisecond at the port
+         * that core 0 has the guest's memory from) */
+        for (const uint32_t t = timer_hw->timerawl; timer_hw->timerawl - t < 2u;)
+            __asm volatile("nop\n nop\n nop\n nop\n nop\n nop\n nop\n nop");
     }
     __unreachable();
 }
 
 int main(void) {
     /* clocks, flash timing, PSRAM and the heap came up before main() */
+    {   /* what the linker script has in PSRAM: files, the console's lines */
+        extern char __cold_bss_start__[], __cold_bss_end__[];
+        memset(__cold_bss_start__, 0, (size_t)(__cold_bss_end__ - __cold_bss_start__));
+    }
     frank_init(FW_NAME, FW_VERSION);
     /* the boot reads the card (a cold card's first files take seconds): the
      * hardware's longest, fed between the steps and by the main loop */
@@ -1567,6 +1575,23 @@ int main(void) {
         extern void heap_report(void);
         heap_report();
     }
+#if TCORE_ENABLE
+    /* jit=5: what nobody took of it is for the traces, but for some KB that
+     * may be asked for later */
+    if (config_get_jit() == 5) {
+        extern void *__real_malloc(size_t size);
+        enum { LATER = 3072, STEP = 256 };
+        for (size_t n = 32u << 10; n >= 4096u; n -= STEP) {
+            void *all = __real_malloc(n + LATER);
+            if (!all) continue;
+            free(all);
+            void *room = __real_malloc(n);
+            if (room) tcore_spare(room, (uint32_t)n);
+            printf("heap: %u bytes of it for the traces\n", room ? (unsigned)n : 0u);
+            break;
+        }
+    }
+#endif
 
     // Start the core-0 cycle counter before emulation begins.
     prof_init();
@@ -1667,7 +1692,7 @@ int main(void) {
         static uint32_t last_poll;
         if (time_us_32() - last_poll >= 5000) {
             last_poll = time_us_32();
-            if (last_poll - input_polled >= 4000)
+            if (last_poll - input_polled >= INPUT_POLL_US)
                 poll_keyboard();
             console_poll();
 #if GFX_SPLIT

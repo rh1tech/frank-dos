@@ -264,3 +264,9 @@ char *fdos_strchr_host(const char *s, int c)
 			return NULL;
 	}
 }
+
+/* No sector cache at the end of the PSRAM here (sdcache.c) */
+void sdcache_floor(int owner, const void *floor);
+void sdcache_floor(int owner, const void *floor) { (void)owner; (void)floor; }
+void sdcache_taken(const void *from, uint32_t bytes);
+void sdcache_taken(const void *from, uint32_t bytes) { (void)from; (void)bytes; }

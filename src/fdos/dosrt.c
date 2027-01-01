@@ -44,6 +44,7 @@ typedef struct {
 	bool finished, result;
 	uint8_t *arena_sp;          /* where it left the arena for an application's stack */
 	uint16_t app_ss, app_sp;    /* and the guest's stack then */
+	bool until_done;        /* fdos_pc_run() */
 } dctx_t;
 
 int fdos_dbg21_left;
@@ -120,6 +121,7 @@ static void run_top(void)
 {
 	dctx_t *c = &ctx[depth - 1];
 	fold_flags();
+	c->until_done = false;
 	coro_switch(main_co, c->co);
 	if (!c->finished)
 		return;
@@ -138,7 +140,7 @@ static void run_top(void)
 }
 
 extern char __fdos_data_start__[], __fdos_data_end__[], __fdos_data_source__[];
-extern char __fdos_bss_start__[], __fdos_bss_end__[];
+extern char __fdos_bss_start__[], __fdos_bss_end__[], __cold_bss_end__[];
 
 void dosrt_psram_init(void)
 {
@@ -194,7 +196,7 @@ void dosrt_init(CPU *cpu)
 	arena_lo = arena_hi - (FDOS_ARENA_BYTES - (64u << 10));
 #else
 	arena_hi = hle_ram + FDOS_ARENA_END;
-	arena_lo = (uint8_t *)(((uintptr_t)__fdos_bss_end__ + 15u) & ~(uintptr_t)15u);
+	arena_lo = (uint8_t *)(((uintptr_t)__cold_bss_end__ + 15u) & ~(uintptr_t)15u);
 	if ((uint8_t *)__fdos_data_start__ != hle_ram + FDOS_ARENA_AT)
 		printf("ERROR: the kernel's data is linked elsewhere (PSRAM_FDOS)\n");
 	if (!depth)
@@ -252,8 +254,11 @@ void dosrt_report(void)
 
 void dosrt_after_batch(void)
 {
-	if (depth)
-		run_top();
+	if (!depth)
+		return;
+	if (ctx[depth - 1].until_done && !g_cpu->native_done)
+		return;
+	run_top();
 }
 
 bool fdos_21h_fast(CPU *cpu);           /* (fdos_21h.cpp: seeks, and reads from H:) */
@@ -326,6 +331,7 @@ void fdos_pc_step(void)
 		       (c->arena_sp && CPU_SS == c->app_ss && CPU_SP == c->app_sp));
 	bool old_if = parked && ifl;
 	if (parked) {
+		c->until_done = false;          /* (it is to be put back) */
 		SET_CS(0xF000);
 		SET_IP(ROM_IDLE);
 	}
@@ -336,6 +342,16 @@ void fdos_pc_step(void)
 		SET_IP(c->stub_ip);
 		ifl = old_if;
 	}
+}
+
+/* The same for who only waits for the guest to end: it is back when a batch
+ * ended with native_done, not after each one (its stack and its code are in
+ * PSRAM and flash, some microseconds a turn) */
+void fdos_pc_run(void)
+{
+	if (depth)
+		ctx[depth - 1].until_done = true;
+	fdos_pc_step();
 }
 
 void pc_service(struct PC *p) { (void)p; fdos_pc_step(); }
