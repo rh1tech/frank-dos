@@ -39,6 +39,7 @@ static int cfg_cpu_freq = FRANK_CPU_MHZ;     /* (kept in the file; the clocks ar
 static int cfg_psram_freq = FRANK_PSRAM_MHZ;
 static int cfg_flash_freq = FRANK_FLASH_MHZ;
 static int cfg_boot_sd = 0;     /* frank-dos: boot=sd, the card's own FAT is C: (no hard disk image) */
+static bool cfg_old;                    /* the file is of 1.01 or before: it has a line for the sidecars */
 static int cfg_jit = JIT_DEFAULT;       /* the CPU core (read at boot) */
 static int cfg_volume = 15;
 static int cfg_audio_out = 0;   /* audio.h AUDIO_OUTPUT_*: 3 HDMI, else the I2S DAC */
@@ -467,10 +468,16 @@ int parse_frank_386_ini(void* user, const char* section,
         cfg_psram_freq = atoi(value);
     } else if (strcmp(name, "flash_freq") == 0) {
         cfg_flash_freq = atoi(value);
+    } else if (strcmp(name, "frk") == 0) {
+        cfg_old = true;                   /* jit=4 was the default then, and is saved with everything else */
+        if (cfg_jit == 4)
+            cfg_jit = JIT_DEFAULT;
     } else if (strcmp(name, "jit") == 0) {
         cfg_jit = atoi(value);            /* (config_save.h) */
         if (!JIT_KNOWN(cfg_jit))          /* (1, the old JIT, and 3, the block engine, are gone) */
             cfg_jit = cfg_jit == 5 ? JIT_DEFAULT : 2;
+        if (cfg_old && cfg_jit == 4)
+            cfg_jit = JIT_DEFAULT;
     } else if (strcmp(name, "volume") == 0) {
         cfg_volume = atoi(value);
     } else if (strcmp(name, "audio_out") == 0) {

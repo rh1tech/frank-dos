@@ -15,7 +15,7 @@ It is not a PC emulator with a DOS inside. The FreeDOS kernel, the BIOS and the 
 | ![Doom 1.9](screenshots/doom.png) | ![Wolfenstein 3D](screenshots/wolf3d.png) |
 | ![The Secret of Monkey Island](screenshots/monkey.png) | |
 
-Taken from the HDMI output of a FRANK PGA with FRANK DOS 1.00.
+Taken from the HDMI output of a FRANK PGA with FRANK DOS 1.00 (Setup: 1.01).
 
 ## Boards
 
@@ -105,7 +105,7 @@ Copy what is in [`sdcard/`](sdcard) to the root of a FAT32 or exFAT card: the ca
 - **The system diskette:** without a floppy for A: in config.ini, A: is the diskette built into the firmware (`floppy/`, made by `tools/mkfloppy.py`): CONFIG.SYS, AUTOEXEC.BAT, Volkov Commander 4.99.09, FreeDOS EDIT, MEM, XCOPY, DELTREE and CuteMouse, read-only. The kernel and COMMAND.COM are the firmware's, so a card with no disk images boots from it to `A:\>`. `FRANKDOS.IMG` (in the build folder) copied to the card's `frankdos` folder takes its place, writable. A disk image set for A: boots first, then C:, then the built-in diskette.
 - **The date and time:** FRANK Next (NA, NB) keeps them in its DS3231. The other boards carry them over a restart and save them to `/.config/dos/<board>/clock.txt` when set and every ten minutes; after a power cut they start from there. DOS's DATE and TIME, INT 1Ah, the CMOS and Setup set them; files written on the card get them.
 - **The boot screens:** the self test (the FRANK logo, the board, the parts as they come up, the memory counted up), then the system configuration table. A key skips them; `welcome=0` (or Setup) turns them off.
-- **Files:** Setup writes `/.config/dos/<board>/config.ini` (with `images=`, the images' directory, and the disks). Without it, `frankdos/config.ini` or a frank-386 card's `386/config.ini` is read. `/.config/dos/<board>/frankdos.ini` holds what frank-dos adds: `jit=`, `boot=sd` (boot from the SD card, which is then C:), `audio_out=`, `welcome=`. Its lines win over config.ini's. When Setup saves, it takes the ones it sets itself (`jit=`, `audio_out=`, `welcome=`) out of `frankdos.ini`, so what you choose there holds.
+- **Files:** Setup writes `/.config/dos/<board>/config.ini` (with `images=`, the images' directory, and the disks). Without it, `frankdos/config.ini` or a frank-386 card's `386/config.ini` is read. `/.config/dos/<board>/frankdos.ini` holds what frank-dos adds: `jit=`, `boot=sd` (boot from the SD card, which is then C:), `audio_out=`, `welcome=`. Its lines win over config.ini's. When Setup saves, it takes the ones it sets itself (`jit=`, `audio_out=`, `welcome=`) out of `frankdos.ini`, so what you choose there holds. Settings saved by 1.01 or before with the x86 JIT, the default then, start with Turbo.
 
 ## The host runner
 
@@ -150,7 +150,7 @@ Tools:
 - `tools/capture.sh`: grabs the HDMI picture ("USB Video"); the HDMI audio is "USB Digital Audio".
 - `tools/bench.py` and `tools/doom286_run.py`: drive DOS and the benchmarks. Results are in `docs/BENCH.md`.
 
-## Status (1.00, 2026-12-25)
+## Status (1.02, 2027-01-01)
 
 **Working:**
 - The native BIOS, and a guest MS-DOS booted on it.
@@ -174,12 +174,12 @@ Tools:
 
 ## Credits
 
-- **[DnCraptor](https://github.com/DnCraptor)**: the ARM port of the FreeDOS kernel (murm386), the EZ native applications, much of the RP2350 platform code, and frank-386 together with Mikhail Matveev
+- **[DnCraptor](https://github.com/DnCraptor)**: the ARM port of the FreeDOS kernel (murm386), the EZ native applications, the Turbo CPU core (murm386), much of the RP2350 platform code, and frank-386 together with Mikhail Matveev
 - **[FreeDOS](https://www.freedos.org/)**: Pat Villani, Bart Oldeman, Jeremy Davis and the FreeDOS kernel team; Tim Norman and others, FreeCOM; the authors of EDIT, MEM, XCOPY, DELTREE and CuteMouse
 - **[Chunhui He](https://github.com/hchunhui/tiny386)**: tiny386, the i386 core and PC devices that frank-386 grew from
 - **Fabrice Bellard, Vassili Karpov** and others: the PC devices from QEMU and TinyEMU inside tiny386
 - **[Mitsutaka Okazaki](https://github.com/digital-sound-antiques/emu8950)**: emu8950, the OPL synthesis; **Graham Sanderson**: its version for the RP2 chips
-- **[xrip](https://github.com/xrip/pico-286)**: pico-286, disk management and VGA ideas
+- **[xrip](https://github.com/xrip/pico-286)**: pico-286, disk management and VGA ideas, and the interpreter behind the Turbo core's fast ones
 - **Ben Hoyt**: inih; **ChaN**: FatFs; **sekigon-gonnoc**: Pico-PIO-USB; **Raspberry Pi Ltd**: the Pico SDK
 - **Vsevolod Volkov**: Volkov Commander
 
