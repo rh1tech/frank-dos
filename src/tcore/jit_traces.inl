@@ -63,7 +63,7 @@ static uint32_t home_size, arena_size;          /* that of all banks */
  * and looks like the end of that trace. */
 #define BANKS 5u
 #define NO_WORD UINT32_MAX
-static struct bank { uint32_t host, from, to, used; } bank[BANKS]      /* host: of word 0, if it were there */
+static struct bank { uint32_t host, from, to, used, end; } bank[BANKS] /* host: of word 0, if it were there; end: new ones only before it */
 #if !defined(XLAT_HOST_TEST) && !FAST32
     __attribute__((section(".bss.ram_4_ext.traces")))
 #endif
@@ -123,9 +123,18 @@ static uint32_t fit(uint32_t word, uint32_t words)
 {
     for (const struct bank *b = bank; b != bank + n_banks; ++b) {
         const uint32_t at = word > b->from ? word : b->from;
-        if (at + words <= b->to) return at;
+        if (at + words <= b->end) return at;
     }
     return NO_WORD;
+}
+static uint32_t words_free(void)                /* behind the last trace */
+{
+    uint32_t n = 0;
+    for (const struct bank *b = bank; b != bank + n_banks; ++b) {
+        const uint32_t at = start[n_traces] > b->from ? start[n_traces] : b->from;
+        if (at < b->end) n += b->end - at;
+    }
+    return n;
 }
 static void placed(uint32_t words)              /* a trace, from start[n_traces] on (wins_room()) */
 {
@@ -285,8 +294,10 @@ static void compact(void)
             if (slot_of(t->base, t->ip)) HEATS[number[k]] = 0;     /* a second one */
             else enter(t->base, t->ip, host + HEAD + 1u);
         }
-        memmove((void *)(uintptr_t)host, (void *)(uintptr_t)host_at(start[k]), 4u * words);
-        MOVE_FACTS(k, to[k]);
+        if (to[k] != start[k]) {
+            memmove((void *)(uintptr_t)host, (void *)(uintptr_t)host_at(start[k]), 4u * words);
+            MOVE_FACTS(k, to[k]);
+        }
         start[left] = to[k];                    /* (words_of() looks behind k) */
         number[left++] = number[k];
     }
@@ -315,12 +326,12 @@ static bool wins_room(uint32_t words)
         memset(in, 0, sizeof(in));
         memset(many, 0, sizeof(many));
         for (unsigned k = 0; k < n_traces; ++k) {
-            const uint32_t w = start[k + 1u] - start[k];
+            const uint32_t w = words_of(k);
             const unsigned d = density(HEATS[number[k]], w);
             in[d] += (uint16_t)w;
             many[d]++;
         }
-        uint32_t free = arena_size / 4u - start[n_traces], numbers = MAX_TRACES - n_traces;
+        uint32_t free = words_free(), numbers = MAX_TRACES - n_traces;
         unsigned d = 0;                 /* what is below it must go */
         while (d < DENSITIES && (free < want || !numbers)) { free += in[d]; numbers += many[d++]; }
         if (!d) continue;
@@ -337,12 +348,12 @@ static bool wins_room(uint32_t words)
             return false;
         }
         while (d < own && (free < BATCH || numbers < BATCH / 32u)) { free += in[d]; numbers += many[d++]; }
-        free = arena_size / 4u - start[n_traces];
+        free = words_free();
         numbers = MAX_TRACES - n_traces;
         for (unsigned k = 0; k < n_traces; ++k)         /* the dead go in any case */
-            if (!TRACE_AT(k)->live) { number[k] |= GOES; free += start[k + 1u] - start[k]; ++numbers; }
+            if (!TRACE_AT(k)->live) { number[k] |= GOES; free += words_of(k); ++numbers; }
         for (unsigned k = 0; k < n_traces && (free < BATCH || free < want || numbers < BATCH / 32u); ++k) {
-            const uint32_t w = start[k + 1u] - start[k];
+            const uint32_t w = words_of(k);
             if (!(number[k] & GOES) && density(HEATS[number[k]], w) < d) { number[k] |= GOES; free += w; ++numbers; }
         }
         compact();
@@ -363,7 +374,7 @@ static bool record_begin(uint32_t base, uint32_t ip)
     rec.refused = rec.on = rec.spoiled = false;
     if (rec.jumps < J->need[hash] || slot_of(base, ip)) return false;
     /* no room, and it can hardly pay (for more than JIT16_LONG instructions) */
-    return ((!KNOWS_FULL || n_traces < MAX_TRACES) && start[n_traces] + 2u * JIT16_MAX <= arena_size / 4u) ||
+    return ((!KNOWS_FULL || n_traces < MAX_TRACES) && fit(start[n_traces], 2u * JIT16_MAX) != NO_WORD) ||
            (rec.jumps >= JIT16_PAYS * 128u / JIT16_LONG && (!KNOWS_FULL || rec.jumps >= least_jumps));
 }
 
@@ -403,21 +414,22 @@ static void add_bank(uint8_t *where, uint32_t size)
     if (n_banks && (size < LEAST_BANK || n_banks == BANKS)) return;
     const uint32_t from = arena_size / 4u;
     arena_size += size;
-    bank[n_banks++] = (struct bank){ (uint32_t)(uintptr_t)where - 4u * from, from, arena_size / 4u, from };
+    bank[n_banks++] = (struct bank){ (uint32_t)(uintptr_t)where - 4u * from, from, arena_size / 4u, from, arena_size / 4u };
 }
 /* The first bank is there; much room (lent display memory): with larger
  * tables, in what the small ones have otherwise and in home, and what is left
  * of that is a bank, too. */
 static uint8_t *banks_at;
 static uint32_t banks_size, near_room;   /* what use_room() had last; bytes that memory of the guest has at the end of home */
-static uint8_t *near_at;
+static struct bank *near_bank;          /* that of home, whose last pages may have it: give_near() */
+static uint32_t near_taken;             /* words of it that it does not have now */
 static uint32_t near_most;              /* pages: so many could be there */
 static void use_room(uint8_t *where, uint32_t size)
 {
     banks_at = where;
     banks_size = size;
-    near_at = NULL;
-    near_most = 0;
+    near_bank = NULL;
+    near_most = near_room = near_taken = 0;
     span_t span[SPANS] = { [LENT] = { where, size } };
     /* (frank-dos: the arena is that large itself, nothing is lent) */
     if (size >= JIT32_BIG) {
@@ -447,25 +459,68 @@ static void use_room(uint8_t *where, uint32_t size)
     add_bank(span[LENT].at, span[LENT].left);
     if (where != home) {
         span_t *const s = span + REST;
-        uint8_t *const at = (uint8_t *)(((uintptr_t)s->at + s->left - near_room) & ~(uintptr_t)4095u);
         const uintptr_t last = ((uintptr_t)s->at + s->left) & ~(uintptr_t)4095u;
-        near_most = last > (uintptr_t)s->at ? (last - (uintptr_t)s->at) >> 12 : 0u;
-        if (near_room && near_room >> 12 <= near_most) {
-            near_at = at;
-            add_bank(s->at, (uint32_t)(at - s->at));
-            add_bank(at + near_room, (uint32_t)(s->at + s->left - (at + near_room)));
-        } else add_bank(s->at, s->left);
+        const unsigned n = n_banks;
+        add_bank(s->at, s->left);
+        if (n_banks > n && last > (uintptr_t)s->at) {
+            near_bank = bank + n;
+            near_most = (uint32_t)(last - (uintptr_t)s->at) >> 12;
+        }
     }
     /* (frank-dos: other SRAM that nobody needs with this core) */
     for (unsigned k = 0; k < 2u; ++k)
         if (jit_spare[k].size) add_bank(jit_spare[k].at, jit_spare[k].size);
 #if defined(XLAT_HOST_TEST)
+    if (!near_bank) near_bank = bank;
     for (const struct bank *b = bank; b != bank + n_banks; ++b) {       /* nothing but what is theirs */
         const uintptr_t at = b->host + 4u * b->from, end = b->host + 4u * b->to;
         if (!(at >= (uintptr_t)where && end <= (uintptr_t)where + size) && !(at >= (uintptr_t)home && end <= (uintptr_t)home + home_size)) abort();
     }
 #endif
 }
+
+#if FAST32
+#ifdef XLAT_HOST_TEST                           /* (its arena is small: a page takes 1/20 of what the traces have there, and is elsewhere) */
+#define NEAR_PAGE 64u
+#else
+#define NEAR_PAGE 4096u
+#endif
+/* The last bytes of near_bank are the guest's from here on, those it had before
+ * are not. The traces that were there go (to the shelf); all others stay. None
+ * is on the stack. Where the guest's are, or NULL. */
+static uint8_t *give_near(uint32_t bytes)
+{
+    struct bank *const b = near_bank;
+    if (!b) return NULL;
+    const uint32_t first = b->host + 4u * b->from, full = b->to + near_taken;
+#ifdef XLAT_HOST_TEST
+    const uint32_t at = b->host + 4u * (b->used - (b->used - b->from) * (bytes / NEAR_PAGE) / 20u), to = bytes ? (at - b->host) / 4u : full;
+#else
+    const uint32_t at = ((b->host + 4u * full) & ~(NEAR_PAGE - 1u)) - bytes, to = bytes ? (at - b->host) / 4u : full;
+#endif
+    if (bytes && (int32_t)(at - first) < 0) return NULL;
+    arena_size -= 4u * (b->end - b->from);
+    b->end = to;
+    if (to < b->to) {
+        bool some = false;
+        for (unsigned k = 0; k < n_traces; ++k)
+            if (start[k] < b->to && start[k] >= b->from && start[k] + words_of(k) > to) { number[k] |= GOES; some = true; }
+        if (some) compact();
+        /* (start[n_traces] may still be behind it: fit() goes to the next bank) */
+    }
+    const bool more = to > b->to && n_traces && start[n_traces - 1u] >= b->to;
+    near_taken = full - to;
+    b->to = to;
+#ifdef XLAT_HOST_TEST
+    memset((void *)(uintptr_t)(b->host + 4u * to), 0xDE, 4u * near_taken);
+#endif
+    if (more) compact();                        /* (those of the banks behind it: down there) */
+    arena_size += 4u * (b->end - b->from);
+    near_room = bytes;
+    J->bare_hi = 0;
+    return bytes ? (uint8_t *)(uintptr_t)at : NULL;
+}
+#endif
 
 static void tick(uint32_t count)
 {

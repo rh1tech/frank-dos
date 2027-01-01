@@ -59,12 +59,13 @@
 #define PAST_LOST 20                /* clocks of the PSRAM: a line that comes for a store puts another one out, which is missed later (one for a load is of use itself) */
 #endif
 #ifndef NEAR_PRICE              /* the run in SRAM (the same unit): */
-#define NEAR_PRICE 80               /* what a page of traces is worth (the rates here are about half of what it brings), */
+#define NEAR_PRICE 40               /* what a page of traces is worth (the rates here are about half of what it brings), */
 #define NEAR_FREE 20                /* if they do not need it, */
 #define NEAR_BY_C 100               /* clocks: an access to the page at its end, or to the one before it (f32p_edge()) */
 #define NEAR_WORTH 700              /* and what the run must bring beyond that */
 #endif
 #define NEAR_LEAST 4u               /* its pages */
+#define NEAR_NEW_CODE 400u          /* traces between two choices */
 #define NEAR_LOOKED 600u            /* so long a look sees its pages at least: 10 ms */
 #define NEAR_TIME 300u             /* each was watched for so long: 25 ms */
 #define NEAR_MOST 16u
@@ -326,7 +327,7 @@ static __attribute__((noinline)) bool near_choose(const struct jit32_score *scor
         if (p + 1u == near_run.hi >> 12) now -= NEAR_EDGE((near_run.lo >> 12) - 1u) + NEAR_EDGE(p);
     }
     near_past[near_pasts++ % NEAR_PASTS] = (struct near_past){ timer_hw->timerawl >> 10, (uint16_t)lo, (uint16_t)hi, best, now, (uint16_t)((timer_hw->timerawl - f32p_choice_at) >> 10), (uint16_t)jit32_stats.traces };
-    if (now > 0 && best < now + now / 2 + NEAR_WORTH / 2) return false;       /* (a change costs all traces) */
+    if (now > 0 && best < now + now / 4 + NEAR_WORTH / 4) return false;       /* (a change costs what is moved) */
     if (best < NEAR_WORTH) lo = hi = 0;
     if (!hi && !near_run.hi) return false;
     past_end();
@@ -452,12 +453,25 @@ static __attribute__((noinline)) void f32p_past_due(void)
     }
     if (!f32p_choosing) {
         if ((past_count || near_on) && f32p_looks >= f32p_again) {       /* a new choice */
-            if (f32p_again < PAST_AGAIN_MAX) f32p_again *= 2u;
             f32p_past_wait = PAST_WAIT;
             f32p_anew = true;
         }
-        if (!(past_count || near_on) || f32p_anew)          /* what it was before is worth half as much */
-            for (uint32_t k = 0; k < F32P_PAGES; ++k) score[k] = (struct jit32_score){ (int16_t)(score[k].sum / 2), score[k].n / 2u, 0, 0, 0 };
+        if (!(past_count || near_on) || f32p_anew) {        /* what it was before is worth half as much */
+            /* (A page is watched for a frame or so in each choice: that alone
+             * says little. But nothing of what it waited while the program
+             * did something else, as it loaded.) */
+            static uint32_t made;
+            const bool other = jit32_stats.traces - made > NEAR_NEW_CODE;
+            made = jit32_stats.traces;
+            for (uint32_t k = 0; k < F32P_PAGES; ++k) {
+                struct jit32_score *const s = &score[k];
+                s->sum /= 2;
+                s->n /= 2u;
+                s->waits = other ? 0 : s->waits / 2u;
+                s->uses = other ? 0 : s->uses / 2u;
+                s->time = other ? 0 : s->time / 2u;
+            }
+        }
         f32p_choosing = true;
         f32p_choice_from = retired;
         f32p_choice_at = now;
@@ -516,6 +530,8 @@ static __attribute__((noinline)) void f32p_past_due(void)
     const bool other = near_choose(score);
     const unsigned n = f32p_choose(score, range);
     bool same = !other && near_on == (near_run.hi != 0) && (n || near_on) && n == past_count;
+    /* (the next choice: soon, until one is as the last) */
+    if (!other && f32p_again < PAST_AGAIN_MAX) f32p_again *= 2u;
     for (unsigned k = 0; k < n; ++k) same = same && range[k][0] == past_range[k].lo && range[k][1] == past_range[k].hi;
     if (!same) {
         past_end();

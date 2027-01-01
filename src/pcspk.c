@@ -40,7 +40,9 @@ void *pcmalloc(long size);
 #define PCSPK_MIN_COUNT ((PIT_FREQ + PCSPK_MAX_FREQ - 1) / PCSPK_MAX_FREQ)
 
 struct PCSpkState {
+#ifndef RP2350_BUILD            /* (there pcspk_sample() makes the tone; these 4 KB would be SRAM) */
     uint8_t sample_buf[PCSPK_BUF_LEN];
+#endif
 //    QEMUSoundCard card;
 //    SWVoiceOut *voice;
     PITState *pit;
@@ -52,6 +54,7 @@ struct PCSpkState {
     int active_out;
 };
 
+#ifndef RP2350_BUILD
 static inline void generate_samples(PCSpkState *s)
 {
     unsigned int i;
@@ -109,6 +112,8 @@ void pcspk_callback(void *opaque, uint8_t *stream, int free)
         k += n;
     }
 }
+
+#endif
 
 uint32_t pcspk_ioport_read(void *opaque)
 {

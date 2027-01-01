@@ -482,8 +482,24 @@ uint32_t F32_CODE(f32p_out)(uint16_t port, uint32_t size, uint32_t ip)
     return XRIP_IP != ip || f32p_seen != paging_changes || !f32p_here(active_cpu) || active_cpu->native_done;
 }
 
+void jit32_x87(FPU *fpu, uint32_t code, uint32_t lo, uint32_t hi);      /* (x87_trace.inl) */
 uint32_t F32_PAGED(f32p_fpu)(uint32_t opcode, uint32_t modrm, uint32_t offset)
 {
+    /* An operand in plain memory, as the traces have it: fpu_exec2() is in flash */
+    const uint32_t group = modrm >> 3 & 7u, size = opcode >= 6u ? 2u : opcode >= 4u ? 8u : 4u, page = offset >> 12;
+    if (modrm < 0xC0u && (!(opcode & 1u) || !group || (opcode != 7u && (group & 6u) == 2u)) &&
+        page < F32P_PAGES && f32p_pages[page] < F32P_BAD && (offset & 0xFFFu) + size <= 0x1000u) {
+        typedef uint32_t __attribute__((may_alias, aligned(1))) word_t;
+        typedef int16_t __attribute__((may_alias, aligned(1))) half_t;
+        const uint32_t at = f32p_pages[page] + offset;
+        uint32_t lo = at, hi = 0;                       /* (to be stored there) */
+        if (!(opcode & 1u) || !group) {
+            lo = size == 2u ? (uint32_t)*(const half_t *)(uintptr_t)at : *(const word_t *)(uintptr_t)at;
+            if (size == 8u) hi = *(const word_t *)(uintptr_t)(at + 4u);
+        }
+        LENT(jit32_x87)(active_cpu->fpu, opcode | group << 3 | 0x200u, lo, hi);
+        return true;
+    }
     f32p_inside = true;
     const uint32_t done = f32_fpu_body(opcode, modrm, f32p_base + offset, false);
     f32p_inside = false;

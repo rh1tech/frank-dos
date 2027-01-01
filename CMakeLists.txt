@@ -175,6 +175,9 @@ target_compile_definitions(frank_dos PRIVATE
     BOARD_VARIANT_STR="${FRANK_BOARD}"
     PICO_ON_DEVICE=1
     RP2350_BUILD=1
+    # the USB console's own round, in flash: each ms by default (an interrupt of the USB
+    # controller asks for one at once, whatever this is)
+    PICO_STDIO_USB_TASK_INTERVAL_US=4000
     # the guest: 8 MB of PSRAM, 256 KB of VGA memory, a 486
     EMU_MEM_SIZE_MB=8
     EMU_VGA_MEM_SIZE_KB=256

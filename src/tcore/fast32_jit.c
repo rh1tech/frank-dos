@@ -61,8 +61,9 @@
 #define REACH       0x3000      /* one check is good for so many bytes on */
 #define SOFT        16u
 #define SOFT_KILLS  8u          /* so many traces go because a new one can write there itself */
-#define MIXED       32u
-#define OFTEN       64u
+#define MIXED       512u
+#define OFTEN       128u        /* instructions that are known for something: a table by their EIP, two places for each. (With 32 of them in
+                                 * a ring, for 200 in Quake, one trace was made 20 times in a minute.) */
 #define AT_EDGE     2u          /* rec.slow[] */
 #define STACKS      8u
 #define PAGES       2048u       /* that fast32p has */
@@ -280,9 +281,16 @@ typedef struct { uint8_t where; bool clash; int32_t lo, hi; } want_t;
 enum { HOST_NONE, HOST_SUB, HOST_ADD };     /* the host's flags are x86's; C inverted or not */
 enum { HOLD_VIDEO = 1, HOLD_SOFT };         /* vga_direct's base; a constant that is patched, by its address */
 #define HOLDS 8u
+/* What only grows, and is read once: in PSRAM */
+struct long_lists {
+    uint8_t code[JIT32_CODE];
+    call_t call[200];
+    exit_t exit[JIT16_MAX * 2u];
+    site_t site[JIT16_MAX * 2u];
+    stub_t stub[JIT16_MAX];
+};
 struct translation {
     arm_emit_t e;
-    uint8_t code[JIT32_CODE];
     unsigned n, i;
     uint8_t need[JIT16_MAX], exit_need[JIT16_MAX], end_need;    /* flags read later; behind an exit; behind the end */
     uint8_t host, host_ok;      /* the flags that are right there */
@@ -310,11 +318,7 @@ struct translation {
     int32_t by[8];              /* by so much */
     bool open;                  /* vga_direct has the base that this trace uses */
     unsigned n_calls, n_exits, n_sites, n_stubs;
-    call_t call[200];
-    exit_t exit[JIT16_MAX * 2u];
-    site_t site[JIT16_MAX * 2u];
-    stub_t stub[JIT16_MAX];
-    bool failed, left;
+    bool failed, left;              /* (a pass starts with all from host to here as 0) */
     bool soft_read;             /* this instruction's constant is read where it is */
     /* The x87, from where the trace has made sure of its state (enter_x87()) */
     struct {
@@ -357,16 +361,15 @@ struct translation {
 };
 static struct jit32_memory {
     struct rec path;
-    struct translation t;
+    struct translation t;       /* (if home is too small for it) */
+    struct long_lists lists;
     uint8_t facts[FACTS(JIT32_ROOM / 4u)];
     uint8_t tries[1u << JIT16_COUNT_BITS];
     uint16_t need[1u << JIT16_COUNT_BITS];
     uint16_t to[MOST(JIT16_TRACES, JIT32_TRACES)];
     uint32_t bare_lo, bare_hi;  /* code_written() */
     uint32_t mixed[MIXED];      /* heads of loops whose checks failed often; instructions with such a look() */
-    unsigned n_mixed;
     uint32_t often[OFTEN];      /* instructions that traces end at (TO_AGAIN), often */
-    unsigned n_often;
     uint32_t soft[SOFT];        /* constants that the program patches */
     uint8_t soft_kills[SOFT];
     unsigned n_soft, soft_direct;       /* bits: a trace writes it without a look at the others */
@@ -387,10 +390,13 @@ static struct jit32_memory {
     struct { uint32_t base, mask; } stack[STACKS];      /* the segments that are not flat, from 1 */
     unsigned n_stacks;
 } *J;
-_Static_assert(sizeof(struct jit32_memory) + (48u << 10) <= JIT32_MEMORY, "");       /* (the shelf) */
+_Static_assert(sizeof(struct jit32_memory) + (47u << 10) <= JIT32_MEMORY, "");       /* (the shelf) */
 #define rec (J->path)
 #define CS_OF(i) 0u
-#define T (J->t)
+/* Much of a translation's time was the way to this in PSRAM and back: it has
+ * 3 KB at the end of home (jit32_start()), if home has so much. */
+static struct translation *translation;
+#define T (*translation)
 #define ROOM JIT32_ROOM
 #define TRACE_AT(k) ((trace_t *)(void *)(J->facts + FACTS((uint32_t)start[k])))
 #define RANGE(t, r) ((t)->range[r])
@@ -788,6 +794,20 @@ static void kill(unsigned k)
     jit32_stats.killed++;
 }
 
+static uint32_t *note_at(uint32_t *table, uint32_t size, uint32_t ip) { return table + ((ip * 0x9E3779B1u) >> 20) % (size / 2u) * 2u; }
+static bool noted(uint32_t *table, uint32_t size, uint32_t ip)
+{
+    const uint32_t *const at = note_at(table, size, ip);
+    return at[0] == ip || at[1] == ip;
+}
+static void note(uint32_t *table, uint32_t size, uint32_t ip)
+{
+    uint32_t *const at = note_at(table, size, ip);
+    if (noted(table, size, ip)) return;
+    at[1] = at[0];
+    at[0] = ip;
+}
+
 /* A trace writes constant k that is patched, by C. Mostly it is older than
  * that, and a new one does it itself: is it gone? */
 static bool outdated(unsigned k, uint32_t ret)
@@ -849,7 +869,7 @@ void __attribute__((used)) jit32_missed(uint32_t ret)
     const unsigned k = index_at(behind(ret));
     trace_t *const t = TRACE_AT(k);
     if (!t->live || ++t->misses < 32u || t->misses * 8u < HEATS[number[k]]) return;
-    J->mixed[J->n_mixed++ % MIXED] = t->ip;
+    note(J->mixed, MIXED, t->ip);
     kill(k);
 }
 
@@ -862,9 +882,12 @@ void __attribute__((used)) jit32_missed(uint32_t ret)
 #endif
 static void end_at(uint32_t ip)
 {
+    const struct bank *b = bank;
     for (unsigned k = 0; k < n_traces; ++k) {
         /* (its EIP is in SRAM, what else is known of it is not: 900 of them there take 1 ms) */
-        const uint32_t from = ip - *(const uint32_t *)(uintptr_t)(host_at(start[k]) + 4u);
+        const uint32_t word = start[k];
+        while (word >= b->to && b + 1 < bank + n_banks) ++b;            /* (bank_of(): they are in order) */
+        const uint32_t from = ip - *(const uint32_t *)(uintptr_t)(b->host + 4u * word + 4u);
         if (from - 1u >= JIT32_TWICE_FAR) continue;
         const trace_t *const t = TRACE_AT(k);
         if (!t->live || t->loop) continue;
@@ -880,14 +903,12 @@ static void end_at(uint32_t ip)
 
 static bool is_mixed(uint32_t ip)
 {
-    for (unsigned k = 0; k < MIXED; ++k) if (J->mixed[k] == ip) return true;
-    return false;
+    return noted(J->mixed, MIXED, ip);
 }
 
 static bool is_often(uint32_t ip)
 {
-    for (unsigned k = 0; k < OFTEN; ++k) if (J->often[k] == ip) return true;
-    return false;
+    return noted(J->often, OFTEN, ip);
 }
 
 /* The page of a look has no word, not for the first time. If that is no
@@ -900,7 +921,7 @@ static void look_failed(uint32_t ret)
     if (t->misses < 255u) ++t->misses;
     if (!t->live || t->misses < 32u || (uint32_t)t->misses * t->n < HEATS[number[k]]) return;
     const uint32_t ip = site_at(ret)->ip;
-    if (!is_mixed(ip)) J->mixed[J->n_mixed++ % MIXED] = ip;
+    note(J->mixed, MIXED, ip);
     kill(k);
 }
 /* The register of the USAT before a call of f32pj_look() has an offset, and
@@ -943,7 +964,7 @@ static bool too_often(uint32_t pc)
     if (t->misses < 255u) ++t->misses;
     if (t->misses < 64u || HEATS[number[k]] * 2u >= 3u * t->misses * t->n) return false;
     const uint32_t ip = site_at(pc)->ip;
-    if (!is_mixed(ip)) J->mixed[J->n_mixed++ % MIXED] = ip;
+    note(J->mixed, MIXED, ip);
     kill(k);
     return true;
 }
@@ -1019,7 +1040,7 @@ uint64_t __attribute__((used)) jit32_leave(uint32_t *v, uint32_t ret, uint8_t *f
     if (sense) v[28 + K_NZ / 4] = ((flags ^ (sense == HOST_SUB ? 0x20000000u : 0u)) & 0xF0000000u) | 2u;       /* as keep() */
     memcpy(&call, (const void *)(uintptr_t)((ret & ~1u) - 4u), 4);
     if (t->live && call == branch_bits((ret & ~1u) - 4u, (uint32_t)(uintptr_t)f32pj_leave, true) && ++t->misses >= 32u) {
-        J->often[J->n_often++ % OFTEN] = s->ip;         /* the next one has an exit of its own there */
+        note(J->often, OFTEN, s->ip);         /* the next one has an exit of its own there */
         kill(k);
     }
     if (out) {
@@ -1182,7 +1203,7 @@ static void x87_spill(void)
 static void call_out(void (*to)(void), bool link)
 {
     if (T.n_calls >= 200u) { T.failed = true; return; }
-    T.call[T.n_calls++] = (call_t){ (uint16_t)E->pos, link, (uint32_t)(uintptr_t)to };
+    J->lists.call[T.n_calls++] = (call_t){ (uint16_t)E->pos, link, (uint32_t)(uintptr_t)to };
     flags_lost();
     arm_e32(E, 0xBF00, 0xBF00);
 }
@@ -1192,7 +1213,7 @@ static void site_here(void)
 {
     if (T.n_sites >= JIT32_SITES) { T.failed = true; return; }
     const uint8_t x87 = x87_site(true);
-    T.site[T.n_sites++] = (site_t){ .off = (uint16_t)E->pos, .rest = (uint8_t)(T.n - 1u - T.i), .x87 = x87, .ip = rec.next[T.i] };
+    J->lists.site[T.n_sites++] = (site_t){ .off = (uint16_t)E->pos, .rest = (uint8_t)(T.n - 1u - T.i), .x87 = x87, .ip = rec.next[T.i] };
 }
 /* The call before may end the trace before this instruction */
 static void site_before(void)
@@ -1200,12 +1221,12 @@ static void site_before(void)
     if (T.n_sites >= JIT32_SITES) { T.failed = true; return; }
     const unsigned i = T.x87.unsure ? T.x87.sure_i : T.i < T.n ? T.i : 0;
     const uint8_t x87 = x87_site(false);
-    T.site[T.n_sites++] = (site_t){ .off = (uint16_t)E->pos, .rest = (uint8_t)(T.n - i), .x87 = x87, .ip = rec.in[i].ip };
+    J->lists.site[T.n_sites++] = (site_t){ .off = (uint16_t)E->pos, .rest = (uint8_t)(T.n - i), .x87 = x87, .ip = rec.in[i].ip };
 }
 static void leave_if(int cond, unsigned kind, uint32_t ip)
 {
     if (T.n_exits >= JIT16_MAX * 2u) { T.failed = true; return; }
-    T.exit[T.n_exits++] = (exit_t){ (uint16_t)arm_branch_slot(E), (uint8_t)cond, (uint8_t)(T.n - 1u - (T.x87.unsure ? T.x87.sure_i : T.i)),
+    J->lists.exit[T.n_exits++] = (exit_t){ (uint16_t)arm_branch_slot(E), (uint8_t)cond, (uint8_t)(T.n - 1u - (T.x87.unsure ? T.x87.sure_i : T.i)),
                                      (uint8_t)kind, ip, x87_out(false) };
 }
 static void again_if(int cond) { leave_if(cond, TO_AGAIN, rec.in[T.x87.unsure ? T.x87.sure_i : T.i].ip); }
@@ -1343,7 +1364,7 @@ static void encode(int kind, int t, const place_t *p)
         if (!T.only_host && !T.stored) flags_lost();
         site_before();
         if (waits && T.only_host && T.n_sites)          /* jit32_leave() gets them */
-            T.site[T.n_sites - 1u].x87 |= (uint8_t)((T.carry_waits ? T.hostin : T.host) << 6);
+            J->lists.site[T.n_sites - 1u].x87 |= (uint8_t)((T.carry_waits ? T.hostin : T.host) << 6);
     }
     static const uint16_t base[8] = { 0xF810, 0xF830, 0xF850, 0xF910, 0xF930, 0xF800, 0xF820, 0xF840 };
     static const uint8_t plain[8] = { LS_LDRB, LS_LDRH, LS_LDR, 0, 0, LS_STRB, LS_STRH, LS_STR };
@@ -2142,7 +2163,7 @@ static void load(const pm32_insn_t *in, int kind, int t)
 static void store_video(int size, int t, int reg)       /* to register reg, if that is the VGA's */
 {
     if (T.n_stubs >= JIT16_MAX) { T.failed = true; return; }
-    stub_t *const s = &T.stub[T.n_stubs++];
+    stub_t *const s = &J->lists.stub[T.n_stubs++];
     flags_lost();
     arm_dp_imm(E, DP_SUB, 0, A_R12, reg, 0xA0000u);
     cmp_imm(A_R12, size == 8 ? video_size() : video_size() - 0x100u);
@@ -2165,13 +2186,13 @@ static void store_video(int size, int t, int reg)       /* to register reg, if t
 static void put_stubs(void)
 {
     for (unsigned k = 0; k < T.n_stubs; ++k) {
-        const stub_t *const s = &T.stub[k];
+        const stub_t *const s = &J->lists.stub[k];
         if (!arm_patch_branch(E, s->outside, E->pos, C_CS) || !arm_patch_branch(E, s->closed, E->pos, C_EQ)) T.failed = true;
         arm_dp_imm(E, DP_ADD, 0, A_R0, A_R12, 0xA0000u);
         arm_mov(E, A_R12, s->t);
         call_out(s->size == 8 ? f32j_vga8 : s->size == 16 ? f32j_vga16 : f32j_vga32, true);
         if (T.n_sites >= JIT32_SITES) { T.failed = true; return; }
-        T.site[T.n_sites++] = (site_t){ .off = (uint16_t)E->pos, .rest = s->rest, .x87 = s->x87, .ip = s->ip };
+        J->lists.site[T.n_sites++] = (site_t){ .off = (uint16_t)E->pos, .rest = s->rest, .x87 = s->x87, .ip = s->ip };
         const uint32_t back = arm_branch_slot(E);
         if (!arm_patch_branch(E, back, s->back, C_AL)) T.failed = true;
     }
@@ -3130,7 +3151,7 @@ static void load_float(const pm32_insn_t *in, unsigned s)
     T.for_float = false;
     if (E->pos >= 4u && sites == T.n_sites && T.p == ABSOLUTE && !((rec.ea[T.i] | code_host) & 3u)) {   /* LDR lr, [r0, #d] */
         uint16_t w[2];
-        memcpy(w, T.code + E->pos - 4u, 4);
+        memcpy(w, J->lists.code + E->pos - 4u, 4);
         const bool below = w[0] == 0xF850u && (w[1] & 0xFF00u) == 0xEC00u;
         const unsigned d = w[1] & (below ? 0xFFu : 0xFFFu);
         if ((below || (w[0] == 0xF8D0u && w[1] >> 12 == A_LR)) && d < 1024u && !(d & 3u)) {
@@ -3783,12 +3804,12 @@ static void translate(unsigned before, const int32_t *down, const int32_t *up)
 {
     const uint32_t end = rec.next[T.n - 1u];
     const uint8_t low = T.low;
-    memset(&T.host, 0, __builtin_offsetof(__typeof__(T), call) - __builtin_offsetof(__typeof__(T), host));
+    memset(&T.host, 0, __builtin_offsetof(__typeof__(T), failed) - __builtin_offsetof(__typeof__(T), host));
     T.failed = T.left = T.again = false;
     memset(&T.x87, 0, sizeof(T.x87));
     T.n_outs = 0;
     T.lo_at = UINT32_MAX;
-    T.e = (arm_emit_t){ .buf = T.code, .cap = sizeof(T.code) };
+    T.e = (arm_emit_t){ .buf = J->lists.code, .cap = sizeof(J->lists.code) };
     T.i = 0;
     T.held = 0;
     forget_registers();
@@ -3867,7 +3888,7 @@ static void translate(unsigned before, const int32_t *down, const int32_t *up)
     }
     uint32_t miss = 0;
     for (unsigned k = 0; k < T.n_exits; ++k) {
-        const exit_t *const x = &T.exit[k];
+        const exit_t *const x = &J->lists.exit[k];
         /* All TO_MISS checks precede the body, with the same EIP, count and x87 state. */
         if (x->kind == TO_MISS) {
             if (miss) {
@@ -3881,7 +3902,7 @@ static void translate(unsigned before, const int32_t *down, const int32_t *up)
         if (counter && k >= entry_exits) arm_mov32(E, A_R6, jit32_extended - MARGIN);
         if (paged && x->kind == TO_AGAIN && !is_often(x->ip) && T.n_sites + T.n_stubs < JIT32_SITES && T.n_outs < X87_OUTS) {
             call_out(f32pj_leave, true);                /* (most of them never run) */
-            T.site[T.n_sites++] = (site_t){ .off = (uint16_t)E->pos, .rest = (uint8_t)rest, .x87 = out_number(&x->x87), .ip = x->ip };
+            J->lists.site[T.n_sites++] = (site_t){ .off = (uint16_t)E->pos, .rest = (uint8_t)rest, .x87 = out_number(&x->x87), .ip = x->ip };
             continue;
         }
         x87_write(&x->x87);
@@ -3969,15 +3990,15 @@ bool jit32_record_end(bool stuck)
     for (unsigned k = 0; k < T.held; ++k) t->holds |= T.hold[k].kind == HOLD_SOFT;
     t->n_sites = (uint8_t)T.n_sites;
     t->n_outs = (uint8_t)T.n_outs;
-    memcpy(SITES(t), T.site, T.n_sites * sizeof(site_t));
+    memcpy(SITES(t), J->lists.site, T.n_sites * sizeof(site_t));
     memcpy(OUTS(t), T.out, T.n_outs * sizeof(x87_out_t));
     const uint32_t at = host_at(start[n_traces]) + HEAD;
     put_code(at - 8u, id);
     put_code(at - 4u, rec.head);
-    memcpy((void *)(uintptr_t)at, T.code, len);
+    memcpy((void *)(uintptr_t)at, J->lists.code, len);
     memset((void *)(uintptr_t)(at + len), 0, 4u * (words - code_words));        /* (compact() reads it) */
     for (unsigned k = 0; k < T.n_calls; ++k)
-        put_code(at + T.call[k].pos, branch_bits(at + T.call[k].pos, T.call[k].to, T.call[k].link));
+        put_code(at + J->lists.call[k].pos, branch_bits(at + J->lists.call[k].pos, J->lists.call[k].to, J->lists.call[k].link));
     xlat_sync_code((void *)(uintptr_t)(at - 8u), len + 8u);
     number[n_traces] = (uint16_t)id;
     placed(words);
@@ -4068,6 +4089,11 @@ void jit32_start(uint8_t *where, uint32_t size, bool with_paging)
     memset(J, 0, sizeof(*J));
     shelf_size = (JIT32_MEMORY - sizeof(*J) - SHELF_SLOTS * 4u - 8u) & ~7u;
     shelf = (uint32_t *)(void *)(((uintptr_t)(J + 1) + 7u) & ~(uintptr_t)7u);
+    translation = &J->t;
+    if (size >= 8u * sizeof(struct translation)) {
+        size = (size - sizeof(struct translation)) & ~7u;
+        translation = memset(where + size, 0, sizeof(struct translation));
+    }
     home = where;
     home_size = size;
     use_room(where, size);
@@ -4093,22 +4119,28 @@ uint32_t jit32_near_most(void)
     return J && paged ? near_most : 0u;
 #endif
 }
-bool jit32_roomy(uint32_t bytes) { return J && 4u * start[n_traces] + bytes < arena_size + near_room; }
+static uint8_t *near_at;
+bool jit32_roomy(uint32_t bytes) { return J && bytes < 4u * words_free() + near_room; }
 uint8_t *jit32_near(uint32_t pages)
 {
     near_leaves();
     if (!J || !paged) return NULL;
-#ifdef XLAT_HOST_TEST                           /* (its arena is too small for that) */
-    near_room = 0;
-    move_to(banks_at, banks_size);
+    if (stale) reset();
+    if (near_room != pages * NEAR_PAGE) near_at = give_near(pages * NEAR_PAGE);
+    uint8_t *const at = pages ? near_at : NULL;
+#ifdef XLAT_HOST_TEST
     return pages && pages <= 16u ? (uint8_t *)0x20050000u : NULL;
 #else
-    if (near_room != pages * 4096u) {
-        near_room = pages * 4096u;
-        move_to(banks_at, banks_size);
-    }
-    return near_at;
+    return at;
 #endif
+}
+#endif
+#if defined(XLAT_HOST_TEST) && F32_PAST_PAGES
+unsigned jit32_near_test(uint32_t pages)        /* how many traces had to go for them */
+{
+    const uint32_t n = jit32_stats.evicted;
+    (void)jit32_near(pages);
+    return jit32_stats.evicted - n;
 }
 #endif
 static void move_to(uint8_t *where, uint32_t size)
@@ -4122,7 +4154,7 @@ static void move_to(uint8_t *where, uint32_t size)
 #ifndef JIT32_ENOUGH                            /* bytes of traces, to ask for more room */
 #define JIT32_ENOUGH (arena_size / 4u * 3u)
 #endif
-bool jit32_full(void) { return J && 4u * start[n_traces] > JIT32_ENOUGH; }
+bool jit32_full(void) { return J && arena_size - 4u * words_free() > JIT32_ENOUGH; }
 void jit32_flush(void)
 {
     if (!J) return;
