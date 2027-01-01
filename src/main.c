@@ -25,7 +25,6 @@
 #include "hardware/structs/psm.h"
 
 #include "frank/platform.h"
-#include "frank/flash.h"
 #include "frank/psram.h"
 #include "frank/storage.h"
 #include "frank/input.h"
@@ -33,7 +32,6 @@
 
 #include "board_config.h"
 #include "jit16.h"
-#include "frk.h"
 #include "gfx_mem.h"
 #include "video_out.h"
 #include "board_io.h"
@@ -887,13 +885,9 @@ static bool init_emulator(void) {
     config.mem_size -= GFX_HI_BYTES;        /* (the VGA memory's top: gfx_mem.h) */
 #endif
 #if XJIT_ENABLE && EXEC1_OVERLAY
-    /* (jit=4 with frk=KB: the .FRK sidecars' store under the block table, src/frk.h) */
-    const uint32_t frk_bytes = config_get_jit() == 4 ? ((uint32_t)config_get_frk() + 15u) / 16u * 16384u : 0;
-    /* (without sidecars, the translated blocks' second-level store there: xj_l2.inc) */
-    const uint32_t l2_bytes = config_get_jit() == 4 && !frk_bytes ? XJ_L2_RING + XJ_L2_TAB : 0;
-    const uint32_t xj_bytes = frk_bytes ? XJ_PSRAM_BYTES(XJ_FAR_FOR(frk_bytes)) : XJ_PSRAM_SMALL;
+    /* (jit=4: its block table, and under it the translated blocks' second-level store, xj_l2.inc) */
     if (config_get_jit() == 4)
-        config.mem_size -= xj_bytes + frk_bytes + l2_bytes;
+        config.mem_size -= XJ_PSRAM_BYTES + XJ_L2_RING + XJ_L2_TAB;
 #endif
 #if TCORE_ENABLE
     /* (jit=5: its traces' tables under the VGA memory's top) */
@@ -912,20 +906,10 @@ static bool init_emulator(void) {
 #endif
     pc = pc_new(vga_redraw, platform_poll, NULL, NULL, &config);
 #if XJIT_ENABLE && EXEC1_OVERLAY
-    if (config_get_jit() == 4)
-        xj_psram_init((uint8_t *)PSRAM_BASE_ADDR + (8u << 20) - FDOS_ARENA_BYTES - GFX_PSRAM_BYTES - xj_bytes,
-                      XJ_FAR_FOR(frk_bytes));
-    if (l2_bytes)
-        xj_l2_init((uint8_t *)PSRAM_BASE_ADDR + (8u << 20) - FDOS_ARENA_BYTES - GFX_PSRAM_BYTES - xj_bytes - l2_bytes,
-                   XJ_L2_RING, XJ_L2_TAB);
-    if (frk_bytes) {
-        frk_init((uint8_t *)PSRAM_BASE_ADDR + (8u << 20) - FDOS_ARENA_BYTES - GFX_PSRAM_BYTES - xj_bytes - frk_bytes,
-                 frk_bytes);
-        extern uint8_t frk_pin_pct, frk_hot;
-        frk_pin_pct = (uint8_t)config_get_frk_pin();
-        frk_hot = (uint8_t)config_get_frk_hot();
-        DBG_PRINT("CPU: %lu KB for .FRK sidecars, %u%% of the code cache pinned, hot at %u\n",
-                  (unsigned long)(frk_bytes / 1024), frk_pin_pct, frk_hot);
+    if (config_get_jit() == 4) {
+        uint8_t *const at = (uint8_t *)PSRAM_BASE_ADDR + (8u << 20) - FDOS_ARENA_BYTES - GFX_PSRAM_BYTES - XJ_PSRAM_BYTES;
+        xj_psram_init(at);
+        xj_l2_init(at - XJ_L2_RING - XJ_L2_TAB, XJ_L2_RING, XJ_L2_TAB);
     }
 #endif
     dosrt_psram_init();
@@ -1028,11 +1012,6 @@ static void console_cmd(char *line) {
         config_set_jit(JIT_KNOWN(on) ? on : JIT_DEFAULT);
         printf("jit=%d %s\n", config_get_jit(), config_save_all() ? "saved (next boot)" : "not saved");
     }
-    else if (sscanf(line, "frkkb %d", &(int){0}) == 1) { /* frk=KB, saved with the other settings: at the next boot */
-        const int kb = atoi(line + 6);
-        config_set_frk(kb < 0 ? 0 : kb > 4096 ? 4096 : kb);
-        printf("frk=%d %s\n", config_get_frk(), config_save_all() ? "saved (next boot)" : "not saved");
-    }
     else if (sscanf(line, "cat %199s", path) == 1) {     /* a (small) file from the card */
         FIL *const fp = &util_fil;
         static char buf[256];
@@ -1118,33 +1097,6 @@ static void console_cmd(char *line) {
     else if (!strcmp(line, "xjring")) {          /* jit=4 debug builds (XJ_DEBUG_IND): the dispatcher's last exits */
         extern void xj_ring_print(void);
         xj_ring_print();
-    }
-    else if (!strcmp(line, "frk")) {             /* jit=4: the program's .FRK sidecar */
-        frk_print();
-    }
-    else if (!strncmp(line, "frkflash ", 9)) {      /* a sidecar too big for the store: from the flash (0: what fits), from the next program */
-        extern bool frk_flash_on;
-        frk_flash_on = atoi(line + 9) != 0;
-        printf("frkflash %d\n", frk_flash_on);
-    }
-    else if (!strncmp(line, "frklend ", 8)) {       /* the VGA's unused SRAM for the pinned blocks (mode 13h), from the next program */
-        extern uint8_t frk_lend_on;
-        frk_lend_on = (uint8_t)atoi(line + 8);
-        printf("frklend %d\n", frk_lend_on);
-    }
-    else if (sscanf(line, "frkfar %d", &(int){0}) == 1) {   /* the blocks not pinned run from PSRAM (0: no; N: after N runs), from the next program */
-        extern bool frk_far_on;
-        extern uint8_t frk_far_hot;
-        int n = atoi(line + 7);
-        frk_far_on = n > 0;
-        if (n > 0)
-            frk_far_hot = (uint8_t)n;
-        printf("frkfar %d\n", n);
-    }
-    else if (sscanf(line, "frkpin %d", &(int){0}) == 1) {   /* the cache's % pinned (from the next program) */
-        extern uint8_t frk_pin_pct;
-        frk_pin_pct = (uint8_t)atoi(line + 7);
-        printf("frkpin %u\n", frk_pin_pct);
     }
     else if (!strcmp(line, "xjzero")) {          /* jit=4: its counters from 0 (not "jit0": that is "jit %d") */
         extern uint32_t xj_stat_blocks, xj_stat_flushes, xj_stat_interp, xj_stat_inval, xj_stat_enter,
@@ -1436,63 +1388,7 @@ static bool __not_in_flash_func(timer_callback0)(repeating_timer_t *rt) {
 
 /* Core 1: the video (its line interrupt here), then the sound mixer's timer
  * and the OPL2 synth */
-#ifdef FLS_MPU
-#include "hardware/structs/mpu.h"
-#endif
-static volatile bool quiet_want, quiet_on;
-
-/* core 1 while core 0 writes the flash: here, in SRAM, with HDMI's line
- * interrupt (DMA_IRQ_0) alone, whose code and data are in SRAM as well
- * (video_out_sram_only). The mixer's timer waits */
-static void __no_inline_not_in_flash_func(core1_quiet)(void) {
-    const uint32_t irq = save_and_disable_interrupts();
-    const uint32_t e0 = nvic_hw->iser[0], e1 = nvic_hw->iser[1];
-    nvic_hw->icer[0] = e0 & ~(1u << DMA_IRQ_0);
-    nvic_hw->icer[1] = e1;
-    __dsb();
-    __isb();
-#ifdef FLS_MPU                          /* (a test: a read of the flash or the PSRAM faults) */
-    mpu_hw->rnr = 7;
-    mpu_hw->rbar = 0x20000000u | 1u << 1;
-    mpu_hw->rlar = 0xffffffe0u | 1u;    /* (the rest: open; no default map) */
-    mpu_hw->ctrl = 1u;
-    __dsb();
-    __isb();
-#endif
-    restore_interrupts(irq);
-    quiet_on = true;
-    while (quiet_want) tight_loop_contents();
-    const uint32_t irq2 = save_and_disable_interrupts();
-#ifdef FLS_MPU
-    mpu_hw->ctrl = 0;
-    __dsb();
-    __isb();
-#endif
-    nvic_hw->iser[0] = e0;
-    nvic_hw->iser[1] = e1;
-    quiet_on = false;
-    restore_interrupts(irq2);
-}
-
-/* (xj_fls.inc, core 0) true: core 1 waits in core1_quiet, the picture goes
- * on; false: it can't, stop core 1 as a whole */
-bool frk_quiet(bool on);
-bool frk_quiet(bool on) {
-    if (!on) {
-        quiet_want = false;
-        while (quiet_on) tight_loop_contents();
-        return false;
-    }
-    if (!video_out_sram_only()) return false;
-    quiet_want = true;
-    const uint32_t t0 = time_us_32();
-    while (!quiet_on)
-        if (time_us_32() - t0 > 100000) return frk_quiet(false);
-    return true;
-}
-
 static void __not_in_flash_func(core1_entry)(void) {
-    frank_flash_core1_init();           /* (parked while core 0 writes the flash: xj_fls.inc) */
     video_out_init();
     video_out_start();
     vga_initialized = true;
@@ -1519,7 +1415,6 @@ static void __not_in_flash_func(core1_entry)(void) {
 #if ADLIB_CORE1
         adlib_core1_poll(pc->adlib);    /* between FIFO refills: 16 samples a call */
 #endif
-        if (quiet_want) core1_quiet();
         /* (sleep_us() is in flash: 88000 fetches a millisecond at the port
          * that core 0 has the guest's memory from) */
         for (const uint32_t t = timer_hw->timerawl; timer_hw->timerawl - t < 2u;)
@@ -1702,12 +1597,6 @@ int main(void) {
             free_for = vga_high_free() ? free_for + (free_for < 20) : 0;
             if (free_for == 20 && gfx_offer && !gfx_reclaim)
                 gfx_offer();
-            else if (gfx_reclaim) {
-                extern uint8_t frk_lend_on;
-                static uint8_t lent_for;
-                if (config_get_jit() == 4 && frk_lend_on == 2 && ++lent_for % 40 == 0)
-                    gfx_reclaim();      /* (~C frklend 2~: a test) */
-            }
 #endif
         }
 

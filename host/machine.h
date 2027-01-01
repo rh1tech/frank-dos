@@ -1,6 +1,6 @@
 /*
- * FRANK DOS on the host: the machine shared by the SDL runner (main.c) and
- * the sidecar app's engine (engine.c). See machine.c.
+ * FRANK DOS on the host: the machine of the SDL runner (main.c). See
+ * machine.c.
  *
  * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
  * SPDX-License-Identifier: MIT

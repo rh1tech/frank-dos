@@ -334,8 +334,7 @@ static inline bool xe_room(xj_buf *b, int halfwords)
 	return false;
 }
 
-/* (XJ_AOT, the desktop's translator: every branch to a stub is noted, for
- * the board to aim it at its own stubs: src/xjit/xj_frk.inc) */
+/* (every branch to a stub is noted, for the store past the code cache: xj_l2.inc) */
 #ifndef XE_STUB_HOOK
 #define XE_STUB_HOOK(at, target, link) ((void)0)
 #endif

@@ -83,16 +83,6 @@ static bool c_core(int dir) {
     return false;
 }
 
-/* the .FRK sidecars' store: off, its memory is the PC's (Duke Nukem 3D wants it) */
-#define FRK_KB 1536
-static void v_frk(char *o, int c) { snprintf(o, (size_t)c, "%s", on_off(config_get_frk())); }
-static bool c_frk(int dir) {
-    (void)dir;
-    config_set_frk(config_get_frk() ? 0 : FRK_KB);
-    changed_restart = true;
-    return false;
-}
-
 static void v_cpu(char *o, int c) { snprintf(o, (size_t)c, "%d86", config_get_cpu_gen()); }
 static bool c_cpu(int dir) {
     config_set_cpu_gen(3 + cycle(config_get_cpu_gen() - 3, 3, dir ? dir : 1));
@@ -270,7 +260,6 @@ static void clock_key(int keycode) {
 
 static const row_t rows[] = {
     {"CPU core", v_core, c_core, false},
-    {"Sidecars .FRK", v_frk, c_frk, false},
     {"CPU type", v_cpu, c_cpu, false},
     {"FPU", v_fpu, c_fpu, false},
     {"Sound output", v_audio, c_audio, false},

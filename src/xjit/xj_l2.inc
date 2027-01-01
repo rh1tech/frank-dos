@@ -1,6 +1,5 @@
 /*
- * frank-dos — xjit: the second-level store. Included by xjit.inc after the
- * sidecars (xj_frk.inc).
+ * frank-dos — xjit: the second-level store. Included by xjit.inc.
  *
  * The code cache is SRAM and small: Doom 286 fills it two or three times a
  * second, and every flush meant 16 interpreted runs and a translation
@@ -141,7 +140,7 @@ void xj_l2_set(bool on)
 {
 	xj_l2_on = on && xj_l2;
 #if FCORE_ENABLE
-	fc_hot_runs = xj_l2_on ? xj_l2_hot : XJ_HOT;    /* (what isn't in the store waits on: frk_hot_enough) */
+	fc_hot_runs = xj_l2_on ? xj_l2_hot : XJ_HOT;    /* (what isn't in the store waits on: xj_hot_enough) */
 #endif
 }
 
@@ -158,28 +157,20 @@ void xj_l2_init(void *at, uint32_t ring, uint32_t tab)
 }
 
 #if EXEC1_OVERLAY
-/* xjit's tables at `at` (main.c takes them off the guest's memory): with
- * room for far blocks run from a sidecar's store (XJ_PSRAM_BYTES), or for
- * none and no log of links to undo (XJ_PSRAM_SMALL: no block stays through
- * a flush) */
-void xj_psram_init(void *at, unsigned far)
+/* xjit's tables at `at` (main.c takes them off the guest's memory) */
+void xj_psram_init(void *at)
 {
-	const unsigned n = XJ_BLKS + far;
-	xj_far_max = far;
 	xj_blks = at;
-	xj_hash = (uint16_t *)(xj_blks + n);
+	xj_hash = (uint16_t *)(xj_blks + XJ_BLKS);
 	xj_heat = (struct xj_heat *)(xj_hash + XJ_HASH);
 	xj_mstart = (uint16_t *)(xj_heat + XJ_HEAT);
-	xj_mpool = xj_mstart + n;
+	xj_mpool = xj_mstart + XJ_BLKS;
 	xj_pnext = xj_mpool + XJ_MPOOL;
-	xj_blen = xj_pnext + n;
-	xj_site = (struct xj_site *)(((uintptr_t)(xj_blen + n) + 3) & ~(uintptr_t)3);
-	xj_undo = far ? (struct xj_undo *)(xj_site + XJ_SITES) : NULL;
-	xj_lentl = far ? xj_undo + XJ_UNDO : NULL;
-	memset(at, 0, far ? XJ_PSRAM_BYTES(far) : XJ_PSRAM_SMALL);
+	xj_blen = xj_pnext + XJ_BLKS;
+	xj_site = (struct xj_site *)(((uintptr_t)(xj_blen + XJ_BLKS) + 3) & ~(uintptr_t)3);
+	memset(at, 0, XJ_PSRAM_BYTES);
 }
-_Static_assert(sizeof(struct xj_blk) == 16 && sizeof(struct xj_undo) == 16 && (XJ_UNDO + XJ_LENTL) * 16u <= 40u * 1024u,
-	       "xjit: a block's share of the tables (jit16.h's XJ_PSRAM_BYTES)");
+_Static_assert(sizeof(struct xj_blk) == 16, "xjit: a block's layout");
 _Static_assert(6 * XJ_BLKS + sizeof(struct xj_blk) * XJ_BLKS + 2 * XJ_HASH + sizeof(struct xj_heat) * XJ_HEAT +
-	       2 * XJ_MPOOL + 4 + sizeof(struct xj_site) * XJ_SITES <= XJ_PSRAM_SMALL, "xjit: its PSRAM without sidecars (jit16.h's XJ_PSRAM_SMALL)");
+	       2 * XJ_MPOOL + 4 + sizeof(struct xj_site) * XJ_SITES <= XJ_PSRAM_BYTES, "xjit: its PSRAM (jit16.h's XJ_PSRAM_BYTES)");
 #endif

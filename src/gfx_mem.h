@@ -29,7 +29,7 @@
 extern uint8_t gfx_buffer[GFX_LO_BYTES];
 #define gfx_hi ((uint8_t *)GFX_HI_ADDR)
 
-/* The SRAM past 64 KB is lent to the translator (xj_frk.inc) while the VGA
+/* The SRAM past 64 KB is lent to the translator (tcore/tc_arena.c) while the VGA
  * is in a mode that can't reach it: chain 4 (mode 13h), its window at
  * A0000h, no VBE bank. gfx_reclaim (set while it is lent) takes it back,
  * zeroed; the VGA calls it when a register write ends that. */

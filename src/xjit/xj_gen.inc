@@ -279,22 +279,11 @@ static uint8_t xj_exit_live(CPUI386 *cpu, uint32_t csbase, uint32_t fall, const 
 
 /* ---- operands ---- */
 
-/* rd = an immediate the instruction carries (which: 1 its imm, 2 its imm2;
- * 0 one it computed). Under XJ_AOT a relocated word there (a segment the
- * loader patched) is a MOVW, noted for the board's loader to patch again
- * for its load segment (xj_frk.inc) */
+/* rd = an immediate (which: 1 the instruction's imm, 2 its imm2; 0 one it
+ * computed) */
 static void xg_movimm(xj_tr *t, int rd, uint32_t v, int which)
 {
-#if XJ_AOT
-	if (which && t->rwhich == which && v <= 0xffff) {
-		xj_aot_movw(t->b.p, t->roff);
-		xe_movw(&t->b, rd, v);
-		t->rwhich = 0;
-		return;
-	}
-#else
 	(void)which;
-#endif
 	xe_movi(&t->b, rd, v);
 }
 

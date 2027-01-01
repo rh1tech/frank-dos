@@ -1,7 +1,7 @@
 /*
- * FRANK DOS on the host: the machine itself, shared by the SDL runner
- * (main.c) and the sidecar app's engine (engine.c): its RAM and screen, the
- * sound mixer, the start, the console commands both take on stdin.
+ * FRANK DOS on the host: the machine itself, for the SDL runner (main.c):
+ * its RAM and screen, the sound mixer, the start, the console commands on
+ * stdin.
  *
  * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
  * SPDX-License-Identifier: MIT
@@ -15,7 +15,6 @@
 #include <unistd.h>
 
 #include "wallclock.h"
-#include "frk.h"
 #include "i8042.h"
 #include "pcspk.h"
 #include "adlib.h"
@@ -188,8 +187,6 @@ void console_line(char *line)
 		printf(save_ppm(line + 5) ? "shot: cannot write %s\n" : "shot: %s\n", line + 5);
 	} else if (!strncmp(line, "snap ", 5)) {
 		printf(save_snap(line + 5) ? "snap: cannot write %s\n" : "snap: %s\n", line + 5);
-	} else if (!strcmp(line, "frk")) {        /* the sidecar being recorded, written now */
-		frk_host_finish();
 	} else if (!strncmp(line, "key ", 4) || !strncmp(line, "down ", 5)) {  /* a Linux key code */
 		int k = atoi(strchr(line, ' ') + 1);
 		ps2_put_keycode(pc->kbd, 1, k);
@@ -200,7 +197,7 @@ void console_line(char *line)
 	} else if (!strcmp(line, "quit")) {
 		quit = 1;
 	} else if (n) {
-		printf("commands: type TEXT, mouse DX DY BUTTONS, key N, down N, up N, screen, regs, shot FILE.ppm, snap FILE, frk, quit\n");
+		printf("commands: type TEXT, mouse DX DY BUTTONS, key N, down N, up N, screen, regs, shot FILE.ppm, snap FILE, quit\n");
 	}
 	fflush(stdout);
 }
@@ -227,8 +224,6 @@ bool machine_start(const char *img[4], int sdboot, SimpleFBDrawFunc *redraw)
 {
 	/* the firmware's load_default_config(), and what init_emulator() does next */
 	config.mem_size = (8l << 20) - FDOS_ARENA_BYTES;
-	if (getenv("FRANK_MEM_LESS"))    /* (KB: the guest's RAM as on a board whose sidecar store takes them) */
-		config.mem_size -= atol(getenv("FRANK_MEM_LESS")) << 10;
 	config.vga_mem_size = EMU_VGA_MEM_SIZE_KB * 1024;
 	config.cpu_gen = 4;
 	config.fpu = 1;

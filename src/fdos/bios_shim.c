@@ -64,13 +64,6 @@ void bios_puts(CPUI386 *cpu, const char *s)
 	}
 }
 
-/* (src/xjit/xj_fls.inc: a program's first start) */
-void frk_say(const char *s);
-void frk_say(const char *s)
-{
-	bios_puts(NULL, s);
-}
-
 void bios_printf(CPUI386 *cpu, const char *fmt, ...)
 {
 	char buf[256];

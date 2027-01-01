@@ -58,71 +58,43 @@ where they end. Doom 286 map 11 timedemo, 1205 gametics each:
 - **The blinking last line.** Wolf3D's Mode Y pages are 80x208 bytes apart, so its third page (8200h) ends at 192.5 KB, past the VGA memory's 192 KB in SRAM: its last line and a half came from PSRAM, read in the scanout's line IRQ, late. The SRAM part is 193 KB now (1 KB from the jit=4 code cache, XJ_CODE_BYTES=142336). Line 199 dark in 0 of 120 frames (was ~18).
 - How it was found: tools/cpubench's replay (snapshots from the host runner, now with a periodic IRQ 0: REPLAY_IRQ) ran clean, the board froze; `~C xjoff MASK` (instruction groups back to cpu_exec1) narrowed it to far transfers and the stack; an XJ_DEBUG_IND build's `~C xjring` (the dispatcher's last indirect exits and mid-block restarts) and `~C peek` of the scaler table showed the misaligned read.
 
-## .FRK sidecars (2026-11-30)
+## Turbo, jit=5 (2026-12-30 to 2027-01-01, M2 at 504 MHz)
 
-Doom 286's timedemo recorded on the host runner (`tools/frk.py`, 15 s):
+src/tcore: the fast interpreters and traces of DnCraptor's murm386, tuned further. No sound.
 
-| | |
+| | murm386 | FRANK DOS, jit=5 |
+|---|---|---|
+| Doom 286 timedemo | 71.8 fps | 76.5 fps |
+| Doom 1.9 demo3 | 1704 realtics | 1684 to 1706 realtics |
+| Quake demo1 | 14.6 to 14.9 fps | 18.7 fps (51.7 s, the mean of 6 runs) |
+
+Most of the lead in Quake is the memory clock (flash and PSRAM at 126/168 MHz; murm386 at those clocks: 17.1 fps).
+
+## Sidecars, removed (2027-01-01)
+
+From 2026-11-30 jit=4 could load a program's blocks translated ahead on a PC (`NAME.FRK` next to `NAME.EXE`). They brought Doom 286 from about 20 to 27.8 fps, DOOM813H from 26.6 to 55.4, Heretic from 5-6 to 12.8; Wolfenstein 3D nothing. Turbo runs Doom 286 at 76.5 without them.
+
+For Turbo, Quake's functions were compiled ahead to ARM code and loaded with the game (demo1, M2, one run each):
+
+| | seconds |
 |---|---|
-| blocks | 4096 (2921 run, the rest the branches not taken and the code after CALLs) |
-| x86 instructions | 21,481 |
-| file | 627 KB |
-| blocks usable only at the host's load segment | 7 |
+| no sidecar | 51.7 to 51.9 |
+| 32 KB of SRAM taken from the traces, left empty | 54.7 |
+| compiled code in those 32 KB | 58.8 |
+| compiled code in 64 KB | 63.3 |
+| everything compiled, most of it run from flash | 99.1 |
 
-`-frkcheck` read it back as the board does. At the same load segment all 4096 blocks were identical to fresh translations. With a 4 KB resident program loaded first, so the program sat at another segment, 4089 were identical and the 7 above were left out.
+So every variant was slower, and the loader, the recorder and their tools are gone. The last version with jit=4's sidecars is commit 9da9a9f.
 
-On the M2 (jit=4, the same firmware for all runs; the card's Doom 286 loads at another segment than the host's, 205 blocks patched):
+## Translated blocks kept in PSRAM (2026-12-23, M2 at 504 MHz)
 
-| Run | fps | What happened |
+jit=4 keeps what it translated in PSRAM too (xj_l2.inc): after a flush of the SRAM cache a block is copied back, not translated again. The store is 1 MB; with 64 KB Doom 286 falls from 20.5 to 15.4 fps (2027-01-01).
+
+| | before | with it |
 |---|---|---|
-| no store (frk=0) | 17.03, 17.01 | |
-| frk=1024, sidecar blocks taken at once on a block's exit | 15.01 | the whole program's code went into the 141 KB cache: 308 flushes, 438,839 blocks |
-| frk=1024, sidecar blocks taken once hot (16 runs, as translations) | **18.69, 18.67** | 60 flushes; 68,212 of 84,885 blocks from the sidecar |
-
-So the gain is the translator's time (+10%). The cache is what limits jit=4: blocks still have to earn their place in it.
-
-Then, the same firmware for each pair of runs:
-
-| Step | fps | What it changed |
-|---|---|---|
-| no store | 16.67 | |
-| as above | 18.6 | |
-| the hottest blocks pinned, put back after each flush (frk_pin=50, frk_hot=2) | 19.63 | 75 flushes, each copying 62 KB back from PSRAM |
-| pinned blocks stay through a flush (their links out undone) | 20.14 | 20,520 blocks still missing from the sidecar |
-| the host follows successors 12 steps, not 1 (6593 blocks, 975 KB) | **21.18** | 4,079 missing |
-
-frk_pin 35..60 and frk_hot 2..4 all give 21 ±0.3; frk_hot=16 loses a fps, frk_pin=70 two. Looking up exit targets in fcore's SRAM table before the block table changed nothing.
-
-Profile at 21 fps (PC sampler, 50 cycles per x86 instruction): translated blocks 18%, the memory, stack and indirect-jump stubs 30%, fcore 12% (for 4.3% of the instructions, 3.2M rare ones through cpu_exec1 in flash), the sidecar's copies and lookups (frk_pull, memcpy from PSRAM, xj_find, the code pages) about 8%, the kernel, the SD card and the rest the remainder. XIP cache: 96.7% hits, 1M misses a second.
-
-## Blocks run from PSRAM (2026-12-23, M2 at 504 MHz)
-
-Doom 286, demo1 on map 11, jit=4. src/xjit/xj_far.inc runs the sidecar's blocks that aren't pinned from the store itself.
-
-| Step | fps | Flushes |
-|---|---|---|
-| no sidecar, before | 19.08 | |
-| no sidecar, translated blocks also kept in PSRAM (xj_l2.inc) | 20.40 | 83 |
-| sidecar, 50% pinned, the rest copied in | 22.07 | 149 |
-| sidecar, 50% pinned, the rest run from PSRAM | 22.09 | 2 |
-| sidecar, 85% pinned, the rest copied in | 18.50 | 2275 |
-| sidecar, 85% pinned, the rest run from PSRAM | 24.88..24.99 | 4 |
-| and real mode's stores without the TLB (xj_wok), xj_find in SRAM | **26.58..26.71** | 4 |
-| 16-bit stack instructions in pairs, one access of 32 bits (xg_stk_pair) | **27.62** | 4 |
-
-DOOM813H (real mode, demo3, -nosound):
-
-| Step | fps |
-|---|---|
-| jit=2, before | 23.11 |
-| jit=4, before | 16.88 |
-| jit=4, blocks kept in PSRAM (xj_l2.inc) | 20.72 |
-| and XLAT translated (86% of what was left to cpu_exec1) | 26.65 |
-| and its sidecar (8254 blocks, 1395 KB) | **43.05** |
-
-90% pinned gives 24.6. Running from PSRAM gains nothing by itself; it lets the cache be filled with pinned blocks.
-
-Profile at 25 fps, 15 s of the demo (41.8 cycles per x86 instruction): the memory, stack and indirect-jump stubs about 40%, pinned blocks 17.5%, PSRAM 15%, flash 16%.
+| Doom 286, demo1 on map 11 | 19.08 fps | 20.40 fps |
+| DOOM813H (real mode, demo3, -nosound) | 16.88 fps | 20.72 fps |
+| the same, XLAT translated as well (86% of what was left to cpu_exec1) | | 26.65 fps |
 
 ## The JIT on Doom 286, profiled (2026-11-24, NX at 378 MHz)
 
@@ -278,38 +250,22 @@ Measured with the host runner built `-DCPU_HOTMAP=1` (src/hotmap.h: every instru
 
 The registered game, 32-bit under DOS/4GW, `doom -nosound -timedemo demo3`, M2 at 504 MHz. The fps are the guest's page flips over a hundred frames (`~C flips~`).
 
-| | frames 100-200 | 200-300 |
-|---|---|---|
-| jit=2 | 5.37 | |
-| jit=4, no sidecar, before | 7.06 | 7.90 |
-| jit=4, patched constants read at run time, and a sidecar | 20.36 | 23.58 |
-
-The whole demo with the last: 3863 gametics in 6830 realtics, 19.8 fps. The two changes weren't measured apart. (33.8 fps since: "Flat 32-bit code", below.)
+On jit=2 frames 100-200 ran at 5.37, on jit=4 at 7.06. The changes below were measured with a sidecar (removed since), so their fps don't hold for jit=4 as it is now; what they changed in the translator stays.
 
 - Doom writes the texture step into the `ADD r, imm32` of its column loop and of its span loop before each column and span. Each write killed the block, and after two the translator left both loops to the interpreter. Such an immediate is now read from the code each time, and a write to it kills nothing (`xj_vol` in xjit.inc).
-- Sidecars take protected-mode blocks too: 12,128 in Doom's, 1718 KB, of which the hottest 9311 fit in frk=1536.
 - Checked: a VGA_FLIPCRC=ON build hashes what each 20th flip shows; 32 of 32 were the host interpreter's frames. `-DFZ_VOL` gives cpubench's fuzzer loops that patch their own immediates: 1000 cases, 0 differ; with the constants frozen, 437 of 600 differ.
 
 ### Flat 32-bit code (2026-12-23)
-
-| page flips a second, by hundreds | 100-200 | 200-300 | 300-400 | 400-500 | 500-600 |
-|---|---|---|---|---|---|
-| before | 20.36 | 23.58 | | | |
-| flat loads, stores, PUSH, POP | 28.42 | 36.77 | 33.38 | 35.20 | 37.39 |
-| and the two below | 34.49 | 42.12 | 37.57 | 40.06 | 42.29 |
-
-The whole demo with the last: 3863 gametics in 4001 realtics, **33.8 fps**. In play the game itself stops at 35. Sound was off.
 
 - 32-bit code whose DS, ES and SS start at 0 gets a mode of its own (`XJ_FLAT`): an access there is a look-up in `xj_wok` and the load or store, inline, with no segment base or limit to apply. Byte stores to one plane of the VGA have a stub of their own.
 - A write to a patched constant is done at the top of the store's slow path: slow stores in the same stretch 1.43 M to 0.39 M, together with the next.
 - `SHL/SHR/SAR r32, CL` with its flags read later is translated: it was 34% of what was left to the interpreter.
 - The code cache is 4 KB smaller, for the boot's heap (37 KB at least). DOOM813H went from 43.0 to 41.5 and Doom 286 from 27.0 to 26.8 in the same build; which change did it wasn't looked at.
-- The far blocks' veneers stopped at the first missing stub, so blocks in PSRAM jumped into nothing once there were more stubs. cpubench with `-DXJ_FAR_TEST` in mode 1 finds it (100 of 100 cases differ; 0 of 200 now).
 - Checked: 34 of 34 hashed frames are the host interpreter's; the fuzzer's modes 1 to 4 differ in no case.
 
 ### With sound (2026-12-23)
 
-Sound Blaster effects and music (220h, IRQ 5, DMA 1; `snd_musicdevice 3`), the sidecar recorded the same way.
+Sound Blaster effects and music (220h, IRQ 5, DMA 1; `snd_musicdevice 3`), jit=4 with a sidecar (removed since).
 
 | page flips a second, by hundreds | 100-200 | 200-300 | 300-400 |
 |---|---|---|---|
@@ -319,34 +275,17 @@ Sound Blaster effects and music (220h, IRQ 5, DMA 1; `snd_musicdevice 3`), the s
 | the same, effects only | 30.64 | 37.00 | 32.98 |
 | and the OPL2 synth in SRAM | 29.09 | 35.09 | 31.20 |
 
-The whole demo with the last: 3863 gametics in 4904 realtics, **27.6 fps** (I2S).
-
 - The synth ran on core 1, but from the flash: sixteen copies of one loop, 19 KB, through the 16 KB XIP cache that the emulated CPU's memory goes through too. Any AdLib music cost the CPU a third of its speed. Now one loop of 3 KB in SRAM renders runs of samples between the envelope's steps (slot_render.cpp); its buffers, 64 samples instead of 1024, pay for it. `sh tools/opltest.sh` hashes 19 M samples of random notes: the old renderer's.
 - `write_audio` read up to 512 bytes through the DMA at every step and kept what the full ring had room for: 4% of the CPU.
 - The PC sampler names the x86 blocks of the code cache's buckets (`~C ps~`); `-DPS_FSHIFT=8 -DPS_FSPAN=0x00140000u` gives 256-byte flash buckets.
 
 ## Heretic (2026-12-24)
 
-Heretic 1.2 shareware, `heretic -timedemo demo2` on M2 at 504 MHz, its sidecar on the card, fps by the game's own clock. The timed stretch is about 30 seconds from the start, not the whole demo.
-
-| | fps |
-|---|---|
-| shorter flat accesses, the sidecar in PSRAM or flash | 7.05 |
-| the hottest blocks also in the VGA's unused SRAM | 10.9 |
-| DIV/IDIV, segment loads without the interpreter | 11.25 |
-| the search for patched RETs | 11.8 |
-| the regular build (a larger code cache than the profiling one above) | 12.27 |
-| SHLD/SHRD with their flags, the sidecar recorded again | **12.82** |
-
-The others with the same build, one run each: DOOM813H demo3 55.4 fps (was 41.5), Doom 286 demo1 27.8 (26.8), Doom 1.9 demo3 with sound 28 to 37 by hundreds of page flips, 1400 flips (the whole demo was 27.6), Wolfenstein 3D 37 while turning (35 to 37).
+What Heretic 1.2 shareware (`heretic -timedemo demo2`) brought to jit=4:
 
 - **Flat accesses:** `xj_wok[page]` now says "RAM, and no code in this page or the next", so one look-up covers an access that crosses a page. 25.7 to 23.1 Thumb bytes for each x86 instruction.
-- **The VGA's SRAM:** mode 13h shows 64 KB of the VGA's memory. After 100 ms in it the rest is lent to the translated code (527 more blocks, 124 KB; 91.5% to 98.4% of the instructions run from SRAM). An access above 64 KB, a mode change or a native program's video buffer takes it back. `~C frklend 0~` turns it off, `~C frklend 2~` takes it back all the time, as a test: 130 times in a run, and the pictures were the same.
-- **The flash store:** a sidecar that needs more than half of the PSRAM store is copied to the flash at the program's first start (about 60 KB a second, with a progress bar) and used from there. While a sector is written, core 1 waits in SRAM with HDMI's line interrupt alone (`core1_quiet`), so the text picture stays: no late line or resync in three copies filmed, HSTX and PIO. In a graphics mode the picture still goes out. A build with `-DFLS_MPU` makes a stray read of the flash or PSRAM there fault. The copy works in the emptied code cache: the regular build has 2 KB of heap left, and a malloc there panicked. The PSRAM store then holds the blocks translated on the board.
-- **Pins that don't fit:** when the cache is flushed too often, the share for pinned blocks is halved instead of the sidecar being given up.
 - `SHLD`/`SHRD r32, r32, imm` with flags read later: 38% of the instructions one of the interpreter's two paths still ran (20,000 a second in all).
 - `MOVS` and the like through a null segment did the copy instead of raising #GP. The fuzzer's `-DFZ_SEG` found it.
-- Record a sidecar with the game's sound set up. Without it the sound mixer isn't in the file: Doom 1.9 flushed the cache 616 times in ten seconds.
 - **Known difference:** when an instruction's flags are overwritten by the next one, they aren't computed. If the program then patches that next instruction, it can see the old flags. The fuzzer meets it in patched code (`-DFZ_VOL`), one case in 80 for one seed.
 
 ## The picture from the VGA memory's PSRAM part (2026-12-24)

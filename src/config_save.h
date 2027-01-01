@@ -86,10 +86,6 @@ int config_get_flash_freq(void);
 #define JIT_KNOWN(n) ((n) == 0 || (n) == 2 || (n) == 4)
 #endif
 int config_get_jit(void);
-int config_get_frk(void);
-void config_set_frk(int kb);
-int config_get_frk_pin(void);
-int config_get_frk_hot(void);       /* frank-dos: frk=KB, the .FRK sidecars' store (src/frk.h) */
 int config_get_boot_sd(void);     /* boot=sd: the SD card is C: */
 void config_set_jit(int on);
 void config_set_flash_freq(int mhz);

@@ -15,14 +15,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 set(TOP ${CMAKE_CURRENT_LIST_DIR}/..)
-# -DENGINE_ONLY=ON: only frankengine, the static library the sidecar app
-# (sidecar/) is built around, without SDL2
-set(CMAKE_C_VISIBILITY_PRESET hidden)
-set(CMAKE_CXX_VISIBILITY_PRESET hidden)
-option(ENGINE_ONLY "the sidecar app's engine only" OFF)
-if(NOT ENGINE_ONLY)
-    find_package(SDL2 REQUIRED)
-endif()
+find_package(SDL2 REQUIRED)
 
 set(HLE_ROM_C ${CMAKE_BINARY_DIR}/gen/rom_bin.c)
 add_custom_command(
@@ -120,22 +113,6 @@ set(HOST_SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/ff_host.c
     ${CMAKE_CURRENT_LIST_DIR}/host_dir.c
     ${CMAKE_CURRENT_LIST_DIR}/coro_host.c)
-# the second core and the x86 -> Thumb-2 translator, for .FRK sidecars
-# (src/xjit/xj_frk.inc): -frk DIR records them, -frkcheck checks them;
-# without either the classic interpreter runs, as before
-include(${TOP}/src/xjit/xj_hash.cmake)
-set_source_files_properties(${TOP}/src/i386.c PROPERTIES COMPILE_DEFINITIONS
-    "FCORE_ENABLE=1;XJIT_ENABLE=1;XJ_AOT=1;XJ_SRC_HASH=${XJ_SRC_HASH}")
-
-if(ENGINE_ONLY)
-    # (fdos's objects go into the one archive)
-    add_library(frankengine STATIC ${HOST_SOURCES} ${CMAKE_CURRENT_LIST_DIR}/engine.c $<TARGET_OBJECTS:fdos>)
-    target_include_directories(frankengine PRIVATE ${COMMON_INCS})
-    target_compile_definitions(frankengine PRIVATE ${COMMON_DEFS})
-    target_compile_options(frankengine PRIVATE ${COMMON_WARN})
-    install(TARGETS frankengine ARCHIVE DESTINATION lib)
-    return()
-endif()
 
 add_executable(frankdos-host ${HOST_SOURCES} ${CMAKE_CURRENT_LIST_DIR}/main.c)
 target_include_directories(frankdos-host PRIVATE ${COMMON_INCS} ${SDL2_INCLUDE_DIRS})

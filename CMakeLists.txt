@@ -258,9 +258,8 @@ endif()
 target_compile_definitions(frank_dos PRIVATE
     CPU_EXEC1_SRAM=1 FX_SRAM=0 JIT16=0 EXEC1_OVERLAY=1
     FX16_ENABLE=1)
-include(${CMAKE_CURRENT_LIST_DIR}/src/xjit/xj_hash.cmake)
 target_compile_definitions(frank_dos PRIVATE XJIT_ENABLE=1 FCORE_ENABLE=1 FC_SMALL=1
-    XJ_CODE_BYTES=${XJ_CODE_BYTES}u XJ_HOT=16 XJ_IND=${XJ_IND}u XJ_SRC_HASH=${XJ_SRC_HASH})
+    XJ_CODE_BYTES=${XJ_CODE_BYTES}u XJ_HOT=16 XJ_IND=${XJ_IND}u)
 if(XJ_DIAG_DEFS)
     target_compile_definitions(frank_dos PRIVATE ${XJ_DIAG_DEFS})
 endif()

@@ -1,4 +1,0 @@
-target/
-out/
-app/node_modules/
-app/src-tauri/gen/
