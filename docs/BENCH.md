@@ -64,15 +64,15 @@ src/tcore: the fast interpreters and traces of DnCraptor's murm386, tuned furthe
 
 | | murm386 | FRANK DOS, jit=5 |
 |---|---|---|
-| Doom 286 timedemo | 71.8 fps | 76.5 fps |
-| Doom 1.9 demo3 | 1704 realtics | 1684 to 1706 realtics |
+| Doom 286 timedemo | 71.8 fps | 81.1 fps |
+| Doom 1.9 demo3 | 1704 realtics | 1522 realtics |
 | Quake demo1 | 14.6 to 14.9 fps | 18.7 fps (51.7 s, the mean of 6 runs) |
 
 Most of the lead in Quake is the memory clock (flash and PSRAM at 126/168 MHz; murm386 at those clocks: 17.1 fps).
 
 ## Sidecars, removed (2027-01-01)
 
-From 2026-11-30 jit=4 could load a program's blocks translated ahead on a PC (`NAME.FRK` next to `NAME.EXE`). They brought Doom 286 from about 20 to 27.8 fps, DOOM813H from 26.6 to 55.4, Heretic from 5-6 to 12.8; Wolfenstein 3D nothing. Turbo runs Doom 286 at 76.5 without them.
+From 2026-11-30 jit=4 could load a program's blocks translated ahead on a PC (`NAME.FRK` next to `NAME.EXE`). They brought Doom 286 from about 20 to 27.8 fps, DOOM813H from 26.6 to 55.4, Heretic from 5-6 to 12.8; Wolfenstein 3D nothing. Turbo runs Doom 286 at 81.1 without them.
 
 For Turbo, Quake's functions were compiled ahead to ARM code and loaded with the game (demo1, M2, one run each):
 

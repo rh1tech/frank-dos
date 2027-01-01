@@ -155,7 +155,7 @@ Tools:
 **Working:**
 - The native BIOS, and a guest MS-DOS booted on it.
 - The native FreeDOS kernel, from the frank-386 card's `hdd1.img`: CONFIG.SYS, AUTOEXEC (`lh vc`), the FCOM shell.
-- Real-mode programs: Volkov Commander, CheckIt, Wolf3D, Doom 286 (76.5 fps in its timedemo on the M2), DOOM8088 with its WAD in XMS.
+- Real-mode programs: Volkov Commander, CheckIt, Wolf3D, Doom 286 (81.1 fps in its timedemo on the M2), DOOM8088 with its WAD in XMS.
 - DOS/4GW Doom 1.9 and Quake in protected mode (Quake's demo1 on the M2: 18.7 fps).
 - Native (EZ) applications: TEST.EXE, EZ Doom (plays its demo), and TinyCC: the SDK in `\TCC` on the card (DnCraptor's `apps/tcc`, target `tcc_sdk`) passes its CHECK.BAT, compiling, converting and running a C program on the board.
 - Sound over HDMI and I2S.
