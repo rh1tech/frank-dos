@@ -1,0 +1,106 @@
+{
+  "$schema": "https://raw.githubusercontent.com/rh1tech/frank-firmware/main/schema/firmware.schema.json",
+  "schema": 1,
+  "slug": "frank-dos",
+  "name": "FRANK DOS",
+  "category": "computer",
+  "authors": [
+    "Mikhail Matveev",
+    "DnCraptor"
+  ],
+  "psram": "required",
+  "audio": [
+    "I2S",
+    "HDMI"
+  ],
+  "video": [
+    "HDMI"
+  ],
+  "text": {
+    "en": {
+      "excerpt": "A DOS PC on one chip: DOS programs and games from the SD card, at the speed of a 386 or 486.",
+      "summary": "DOS for the RP2350: a small board with a monitor, a keyboard and an SD card is a DOS PC. It runs DOS programs and games from the card, with Sound Blaster and AdLib sound, at the speed of a 386 or 486. It is not a PC emulator with a DOS inside: the FreeDOS kernel, the BIOS and the DOS services run as ARM code, and only the programs are x86.",
+      "history": "MS-DOS came with the IBM PC in 1981 and was the system of PC games until the middle of the 1990s. FreeDOS, begun in 1994, is a free DOS that runs the same programs; its kernel is the one at work here.",
+      "highlights": [
+        "A 386 to 586 with a 387 for the programs, real and protected mode (DOS/4GW): Doom, Wolfenstein 3D, Prince of Persia, Monkey Island.",
+        "Sound Blaster 16, AdLib, PC speaker, Tandy, Covox, Disney Sound Source and MPU-401, over HDMI or an I2S DAC.",
+        "Text, CGA, EGA, VGA and Mode X at 640x480.",
+        "The SD card (FAT32 or exFAT) is drive C: or H:; hard disk and floppy images work too.",
+        "640 KB and up to 7 MB of extended memory (XMS).",
+        "Setup with Ctrl+Alt+F12, the Disk Manager with Ctrl+Alt+F11.",
+        "A built-in system diskette with Volkov Commander: a card with no disk images boots to A:."
+      ]
+    },
+    "ru": {
+      "excerpt": "DOS-компьютер на одном чипе: программы и игры DOS с SD-карты, на скорости 386-го или 486-го.",
+      "summary": "DOS для RP2350: небольшая плата с монитором, клавиатурой и SD-картой становится DOS-компьютером. Программы и игры DOS запускаются с карты, со звуком Sound Blaster и AdLib, на скорости 386-го или 486-го. Это не эмулятор PC с DOS внутри: ядро FreeDOS, BIOS и сервисы DOS работают как код ARM, а x86 — только сами программы.",
+      "history": "MS-DOS появилась вместе с IBM PC в 1981 году и до середины 90-х была системой для игр на PC. FreeDOS, начатая в 1994 году, — свободная DOS, на которой идут те же программы; здесь работает её ядро.",
+      "highlights": [
+        "Для программ — процессор от 386 до 586 с 387, реальный и защищённый режим (DOS/4GW): Doom, Wolfenstein 3D, Prince of Persia, Monkey Island.",
+        "Sound Blaster 16, AdLib, PC Speaker, Tandy, Covox, Disney Sound Source и MPU-401, по HDMI или через I2S-ЦАП.",
+        "Текст, CGA, EGA, VGA и Mode X в 640x480.",
+        "SD-карта (FAT32 или exFAT) — диск C: или H:; образы жёстких дисков и дискет тоже работают.",
+        "640 КБ и до 7 МБ расширенной памяти (XMS).",
+        "Setup по Ctrl+Alt+F12, менеджер дисков по Ctrl+Alt+F11.",
+        "Встроенная системная дискета с Volkov Commander: карта без образов дисков загружается в A:."
+      ]
+    },
+    "uk": {
+      "excerpt": "DOS-комп’ютер на одному чипі: програми та ігри DOS із SD-картки, на швидкості 386-го або 486-го.",
+      "summary": "DOS для RP2350: невелика плата з монітором, клавіатурою та SD-карткою стає DOS-комп’ютером. Програми та ігри DOS запускаються з картки, зі звуком Sound Blaster і AdLib, на швидкості 386-го або 486-го. Це не емулятор PC із DOS усередині: ядро FreeDOS, BIOS і сервіси DOS працюють як код ARM, а x86 — лише самі програми.",
+      "history": "MS-DOS з’явилася разом з IBM PC 1981 року і до середини 90-х була системою для ігор на PC. FreeDOS, розпочата 1994 року, — вільна DOS, на якій працюють ті самі програми; тут працює її ядро.",
+      "highlights": [
+        "Для програм — процесор від 386 до 586 із 387, реальний і захищений режим (DOS/4GW): Doom, Wolfenstein 3D, Prince of Persia, Monkey Island.",
+        "Sound Blaster 16, AdLib, PC Speaker, Tandy, Covox, Disney Sound Source і MPU-401, через HDMI або I2S-ЦАП.",
+        "Текст, CGA, EGA, VGA і Mode X у 640x480.",
+        "SD-картка (FAT32 або exFAT) — диск C: або H:; образи жорстких дисків і дискет теж працюють.",
+        "640 КБ і до 7 МБ розширеної пам’яті (XMS).",
+        "Setup за Ctrl+Alt+F12, менеджер дисків за Ctrl+Alt+F11.",
+        "Вбудована системна дискета з Volkov Commander: картка без образів дисків завантажується в A:."
+      ]
+    },
+    "be": {
+      "excerpt": "DOS-камп’ютар на адным чыпе: праграмы і гульні DOS з SD-карткі, на хуткасці 386-га або 486-га.",
+      "summary": "DOS для RP2350: невялікая плата з маніторам, клавіятурай і SD-карткай становіцца DOS-камп’ютарам. Праграмы і гульні DOS запускаюцца з карткі, з гукам Sound Blaster і AdLib, на хуткасці 386-га або 486-га. Гэта не эмулятар PC з DOS унутры: ядро FreeDOS, BIOS і сэрвісы DOS працуюць як код ARM, а x86 — толькі самі праграмы.",
+      "history": "MS-DOS з’явілася разам з IBM PC у 1981 годзе і да сярэдзіны 90-х была сістэмай для гульняў на PC. FreeDOS, пачатая ў 1994 годзе, — свабодная DOS, на якой ідуць тыя самыя праграмы; тут працуе яе ядро.",
+      "highlights": [
+        "Для праграм — працэсар ад 386 да 586 з 387, рэальны і абаронены рэжым (DOS/4GW): Doom, Wolfenstein 3D, Prince of Persia, Monkey Island.",
+        "Sound Blaster 16, AdLib, PC Speaker, Tandy, Covox, Disney Sound Source і MPU-401, праз HDMI або I2S-ЦАП.",
+        "Тэкст, CGA, EGA, VGA і Mode X у 640x480.",
+        "SD-картка (FAT32 або exFAT) — дыск C: або H:; вобразы жорсткіх дыскаў і дыскет таксама працуюць.",
+        "640 КБ і да 7 МБ пашыранай памяці (XMS).",
+        "Setup па Ctrl+Alt+F12, менеджар дыскаў па Ctrl+Alt+F11.",
+        "Убудаваная сістэмная дыскета з Volkov Commander: картка без вобразаў дыскаў загружаецца ў A:."
+      ]
+    },
+    "de": {
+      "excerpt": "Ein DOS-PC auf einem Chip: DOS-Programme und -Spiele von der SD-Karte, so schnell wie ein 386er oder 486er.",
+      "summary": "DOS für den RP2350: Eine kleine Platine mit Monitor, Tastatur und SD-Karte wird zum DOS-PC. DOS-Programme und -Spiele laufen von der Karte, mit Sound Blaster und AdLib, so schnell wie ein 386er oder 486er. Es ist kein PC-Emulator mit einem DOS darin: Der FreeDOS-Kernel, das BIOS und die DOS-Dienste laufen als ARM-Code, nur die Programme sind x86.",
+      "history": "MS-DOS kam 1981 mit dem IBM PC und war bis Mitte der 90er das System der PC-Spiele. FreeDOS, 1994 begonnen, ist ein freies DOS, auf dem dieselben Programme laufen; sein Kernel arbeitet hier.",
+      "highlights": [
+        "Für die Programme ein 386er bis 586er mit 387, Real und Protected Mode (DOS/4GW): Doom, Wolfenstein 3D, Prince of Persia, Monkey Island.",
+        "Sound Blaster 16, AdLib, PC-Lautsprecher, Tandy, Covox, Disney Sound Source und MPU-401, über HDMI oder einen I2S-DAC.",
+        "Text, CGA, EGA, VGA und Mode X in 640x480.",
+        "Die SD-Karte (FAT32 oder exFAT) ist Laufwerk C: oder H:; Festplatten- und Disketten-Images gehen auch.",
+        "640 KB und bis zu 7 MB Extended Memory (XMS).",
+        "Setup mit Ctrl+Alt+F12, der Disk Manager mit Ctrl+Alt+F11.",
+        "Eine eingebaute Systemdiskette mit Volkov Commander: Eine Karte ohne Disk-Images startet nach A:."
+      ]
+    }
+  },
+  "entries": [
+    {
+      "id": "frank-dos",
+      "title": "FRANK DOS",
+      "description": "A DOS PC with a native FreeDOS kernel: DOS programs and games from the SD card, with Sound Blaster 16 and AdLib.",
+      "controls": "USB or PS/2 keyboard and mouse. Ctrl+Alt+F12: Setup, Ctrl+Alt+F11: disks.",
+      "cover": "cover.png",
+      "coverCredit": {
+        "source": "`frank-dos/screenshots/system.png`",
+        "author": "Mikhail Matveev",
+        "licence": "the firmware's own screen",
+        "notes": "the firmware's own screen; screenshot mode"
+      }
+    }
+  ]
+}
